@@ -1,0 +1,372 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\Place\StorePlaceRequest;
+use App\Http\Requests\Place\UpdatePlaceRequest;
+use App\Http\Resources\EvidenceResource;
+use App\Http\Resources\PlaceImageResource;
+use App\Http\Resources\PlaceMapMarkerResource;
+use App\Http\Resources\PlaceResource;
+use App\Models\Evidence;
+use App\Models\Place;
+use App\Models\PlaceImage;
+use App\Services\GeoSearchService;
+use App\Services\ImageUploadService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+
+class PlaceController extends Controller
+{
+    public function __construct(
+        private GeoSearchService $geoService,
+        private ImageUploadService $imageService
+    ) {
+    }
+
+    public function index(Request $request): JsonResponse
+    {
+        $query = Place::with(['category', 'images', 'contributor']);
+        $user = $request->user('sanctum');
+
+        // Public users only see approved places unless moderator/admin requests otherwise.
+        if ($user?->isModerator() && $request->has('status')) {
+            $query->where('verification_status', $request->query('status'));
+        } elseif (! $user?->isModerator() || $request->boolean('verified_only', true)) {
+            $query->where('verification_status', Place::STATUS_APPROVED);
+        }
+
+        if ($search = $request->query('q')) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('description', 'like', "%{$search}%")
+                    ->orWhere('district', 'like', "%{$search}%")
+                    ->orWhere('address', 'like', "%{$search}%");
+            });
+        }
+
+        if ($categoryId = $request->query('category_id')) {
+            $query->where('category_id', $categoryId);
+        }
+
+        if ($categorySlug = $request->query('category')) {
+            $query->whereHas('category', fn ($q) => $q->where('slug', $categorySlug));
+        }
+
+        if ($district = $request->query('district')) {
+            $query->where('district', $district);
+        }
+
+        if ($listingType = $request->query('listing_type')) {
+            $query->where('listing_type', $listingType);
+        }
+
+        if ($request->boolean('featured')) {
+            $query->where('is_featured', true);
+        }
+
+        $lat = $request->query('lat');
+        $lng = $request->query('lng');
+        $radius = $request->query('radius');
+        $hasCoords = is_numeric($lat) && is_numeric($lng);
+
+        if ($hasCoords) {
+            $this->geoService->applyNearbyFilter(
+                $query,
+                (float) $lat,
+                (float) $lng,
+                is_numeric($radius) ? (float) $radius : null
+            );
+        }
+
+        $sort = $request->query('sort', 'rating');
+        $driver = $query->getConnection()->getDriverName();
+
+        match ($sort) {
+            'newest' => $query->orderByDesc('created_at'),
+            'popular' => $query->orderByDesc('visits_count')->orderByDesc('saves_count'),
+            'distance' => $hasCoords && in_array($driver, ['mysql', 'mariadb', 'pgsql'], true)
+                ? $query->orderBy('distance_km')
+                : $query->orderByDesc('avg_rating')->orderByDesc('reviews_count'),
+            default => $query->orderByDesc('avg_rating')->orderByDesc('reviews_count'),
+        };
+
+        $perPage = min(50, max(1, (int) $request->query('per_page', 12)));
+        $places = $query->paginate($perPage);
+
+        if ($hasCoords) {
+            $collection = $this->geoService->attachDistances($places->getCollection(), (float) $lat, (float) $lng);
+            if ($sort === 'distance' && $driver === 'sqlite') {
+                $collection = $collection->sortBy('distance_km')->values();
+            }
+            $places->setCollection($collection);
+        }
+
+        return $this->paginatedResponse(
+            $places,
+            PlaceResource::collection($places->getCollection()),
+            'Places retrieved successfully.'
+        );
+    }
+
+    public function mapMarkers(Request $request): JsonResponse
+    {
+        $query = Place::with(['category', 'images'])
+            ->where('verification_status', Place::STATUS_APPROVED);
+
+        if ($search = $request->query('q')) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('district', 'like', "%{$search}%");
+            });
+        }
+
+        if ($categoryId = $request->query('category_id')) {
+            $query->where('category_id', $categoryId);
+        }
+
+        if ($district = $request->query('district')) {
+            $query->where('district', $district);
+        }
+
+        if ($listingType = $request->query('listing_type')) {
+            $query->where('listing_type', $listingType);
+        }
+
+        $lat = $request->query('lat');
+        $lng = $request->query('lng');
+        $radius = $request->query('radius');
+        $hasCoords = is_numeric($lat) && is_numeric($lng);
+
+        if ($hasCoords) {
+            $this->geoService->applyNearbyFilter(
+                $query,
+                (float) $lat,
+                (float) $lng,
+                is_numeric($radius) ? (float) $radius : null
+            );
+        }
+
+        $markers = $query->orderByDesc('avg_rating')->orderByDesc('reviews_count')->limit(250)->get();
+
+        if ($hasCoords) {
+            $markers = $this->geoService->attachDistances($markers, (float) $lat, (float) $lng);
+        }
+
+        return $this->successResponse(
+            PlaceMapMarkerResource::collection($markers),
+            'Map markers retrieved successfully.'
+        );
+    }
+
+    public function show(Request $request, Place $place): JsonResponse
+    {
+        $user = $request->user('sanctum');
+
+        if ($place->verification_status !== Place::STATUS_APPROVED) {
+            if (! $user || ($place->contributor_id !== $user->id && ! $user->isModerator())) {
+                return $this->errorResponse('This place is not publicly available.', 404);
+            }
+        }
+
+        $relations = ['category', 'images', 'contributor', 'verifier'];
+        if ($user && ($place->contributor_id === $user->id || $user->isModerator())) {
+            $relations[] = 'evidence.submitter';
+            $relations[] = 'verificationRecords.moderator';
+        }
+
+        $place->load($relations);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            'Place details retrieved successfully.'
+        );
+    }
+
+    public function store(StorePlaceRequest $request): JsonResponse
+    {
+        $this->authorize('create', Place::class);
+
+        $data = $request->validated();
+        $images = $data['images'] ?? [];
+        unset($data['images']);
+
+        $slug = $this->generateUniqueSlug($data['name']);
+
+        $place = Place::create([
+            ...$data,
+            'contributor_id' => $request->user()->id,
+            'listing_type' => $data['listing_type'] ?? Place::TYPE_PLACE,
+            'slug' => $slug,
+            'verification_status' => Place::STATUS_PENDING,
+        ]);
+
+        foreach ($images as $index => $file) {
+            $path = $this->imageService->store($file, 'places');
+            PlaceImage::create([
+                'place_id' => $place->id,
+                'uploaded_by' => $request->user()->id,
+                'path' => $path,
+                'is_primary' => $index === 0,
+                'sort_order' => $index,
+            ]);
+        }
+
+        $place->refreshStats();
+        $place->load(['category', 'images', 'contributor']);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            'Place submitted successfully and is pending verification.',
+            201
+        );
+    }
+
+    public function update(UpdatePlaceRequest $request, Place $place): JsonResponse
+    {
+        $this->authorize('update', $place);
+
+        $data = $request->validated();
+
+        if (isset($data['name']) && $data['name'] !== $place->name) {
+            $data['slug'] = $this->generateUniqueSlug($data['name'], $place->id);
+        }
+
+        // Non-moderator edits on an approved place require re-verification for data integrity.
+        if (! $request->user()->isModerator() && $place->verification_status === Place::STATUS_APPROVED) {
+            $data['verification_status'] = Place::STATUS_REVERIFICATION;
+        }
+
+        $place->update($data);
+        $place->refreshStats();
+        $place->load(['category', 'images', 'contributor']);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            'Place updated successfully.'
+        );
+    }
+
+    public function destroy(Place $place): JsonResponse
+    {
+        $this->authorize('delete', $place);
+
+        $place->delete();
+
+        return $this->successResponse(null, 'Place deleted successfully.');
+    }
+
+    public function uploadImages(Request $request, Place $place): JsonResponse
+    {
+        $this->authorize('update', $place);
+
+        $validated = $request->validate([
+            'images' => ['required', 'array', 'min:1', 'max:10'],
+            'images.*' => ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'caption' => ['nullable', 'string', 'max:200'],
+        ]);
+
+        $hasPrimary = $place->images()->where('is_primary', true)->exists();
+        $nextOrder = (int) ($place->images()->max('sort_order') ?? -1) + 1;
+        $created = [];
+
+        foreach ($validated['images'] as $index => $file) {
+            $path = $this->imageService->store($file, 'places');
+            $created[] = PlaceImage::create([
+                'place_id' => $place->id,
+                'uploaded_by' => $request->user()->id,
+                'path' => $path,
+                'caption' => $validated['caption'] ?? null,
+                'is_primary' => ! $hasPrimary && $index === 0,
+                'sort_order' => $nextOrder + $index,
+            ]);
+        }
+
+        return $this->successResponse(
+            PlaceImageResource::collection(collect($created)),
+            'Images uploaded successfully.',
+            201
+        );
+    }
+
+    public function deleteImage(Place $place, PlaceImage $image): JsonResponse
+    {
+        $this->authorize('update', $place);
+
+        if ($image->place_id !== $place->id) {
+            return $this->errorResponse('Image does not belong to this place.', 404);
+        }
+
+        $wasPrimary = $image->is_primary;
+        $this->imageService->delete($image->path);
+        $image->delete();
+
+        if ($wasPrimary) {
+            $next = $place->images()->orderBy('sort_order')->first();
+            $next?->update(['is_primary' => true]);
+        }
+
+        return $this->successResponse(null, 'Image removed successfully.');
+    }
+
+    public function storeEvidence(Request $request, Place $place): JsonResponse
+    {
+        $this->authorize('update', $place);
+
+        $validated = $request->validate([
+            'type' => ['required', 'string', Rule::in(['photo', 'document', 'link', 'note'])],
+            'file' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:5120'],
+            'url' => ['nullable', 'url', 'max:500'],
+            'notes' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        if (! $request->hasFile('file') && empty($validated['url']) && empty($validated['notes'])) {
+            return $this->errorResponse('Provide at least a file, URL, or note as evidence.', 422);
+        }
+
+        $filePath = null;
+        if ($request->hasFile('file')) {
+            $filePath = $this->imageService->store($request->file('file'), 'evidence');
+        }
+
+        $evidence = Evidence::create([
+            'verifiable_type' => Place::class,
+            'verifiable_id' => $place->id,
+            'submitted_by' => $request->user()->id,
+            'type' => $validated['type'],
+            'file_path' => $filePath,
+            'url' => $validated['url'] ?? null,
+            'notes' => $validated['notes'] ?? null,
+        ]);
+
+        $evidence->load('submitter');
+
+        return $this->successResponse(
+            new EvidenceResource($evidence),
+            'Verification evidence submitted successfully.',
+            201
+        );
+    }
+
+    private function generateUniqueSlug(string $name, ?int $ignoreId = null): string
+    {
+        $base = Str::slug($name) ?: 'place';
+        $slug = $base;
+        $counter = 1;
+
+        while (
+            Place::withTrashed()
+                ->where('slug', $slug)
+                ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
+                ->exists()
+        ) {
+            $slug = "{$base}-{$counter}";
+            $counter++;
+        }
+
+        return $slug;
+    }
+}
