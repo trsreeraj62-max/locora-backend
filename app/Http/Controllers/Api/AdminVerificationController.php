@@ -65,6 +65,13 @@ class AdminVerificationController extends Controller
             $query->where('verification_status', $status);
         }
 
+        if ($district = $request->query('district')) {
+            $normDistrict = LocationController::normalizeDistrict($district);
+            if ($normDistrict && ! in_array(strtolower($normDistrict), ['kerala', 'all'], true)) {
+                $query->where('district', $normDistrict);
+            }
+        }
+
         if ($search = $request->query('q')) {
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'like', "%{$search}%")

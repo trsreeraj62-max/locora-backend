@@ -263,7 +263,7 @@ class NewFeaturesTest extends TestCase
 
         $this->getJson('/api/essential-services?lat=10.2850&lng=76.5690&category=hospital&radius=5000')
             ->assertOk()
-            ->assertJsonPath('data.source', 'openstreetmap')
+            ->assertJsonPath('data.source', 'openstreetmap_overpass')
             ->assertJsonPath('data.count', 1)
             ->assertJsonPath('data.services.0.name', 'Chalakudy General Hospital')
             ->assertJsonPath('data.services.0.is_verified_community_listing', false);
@@ -273,16 +273,99 @@ class NewFeaturesTest extends TestCase
             ->assertStatus(422);
     }
 
-    public function test_nearby_essential_services_returns_503_when_overpass_fails(): void
+    public function test_nearby_essential_services_warns_without_fabricating_when_external_apis_fail(): void
     {
-        // External failure returns honest 503 (never fabricated fallback data)
+        // All external mirrors fail -> returns 0 fabricated entries and an honest warning
         Http::fake([
             'https://overpass-api.de/api/interpreter' => Http::response([], 504),
+            'https://overpass.kumi.systems/api/interpreter' => Http::response([], 500),
+            'https://lz4.overpass-api.de/api/interpreter' => Http::response([], 502),
+            'https://nominatim.openstreetmap.org/search*' => Http::response([], 503),
         ]);
 
         $this->getJson('/api/essential-services?lat=10.9000&lng=76.9000&category=pharmacy&radius=3000')
-            ->assertStatus(503)
-            ->assertJsonPath('success', false);
+            ->assertOk()
+            ->assertJsonPath('data.count', 0)
+            ->assertJsonPath('data.external_count', 0)
+            ->assertJsonPath('data.external_warning', 'Live OpenStreetMap search is temporarily busy. Showing available saved listings.');
+    }
+
+    public function test_kerala_wide_districts_localities_and_turn_by_turn_steps(): void
+    {
+        $this->seed(\Database\Seeders\KeralaLocationsSeeder::class);
+
+        $this->getJson('/api/locations/districts')
+            ->assertOk()
+            ->assertJsonPath('data.state', 'Kerala')
+            ->assertJsonPath('data.total_districts', 14);
+
+        $this->getJson('/api/locations/localities?district=Ernakulam')
+            ->assertOk()
+            ->assertJsonFragment(['name' => 'Kochi', 'district' => 'Ernakulam']);
+
+        $this->getJson('/api/locations/localities?q=payyannur')
+            ->assertOk()
+            ->assertJsonFragment(['name' => 'Payyanur', 'district' => 'Kannur']);
+
+        $cat = \App\Models\Category::firstOrFail();
+
+        // Alias district filtering ('Calicut' -> 'Kozhikode') must not leak Kannur places
+        Place::create([
+            'contributor_id' => $this->contributor->id,
+            'category_id' => $cat->id,
+            'listing_type' => Place::TYPE_PLACE,
+            'name' => 'Kozhikode Sample Spot',
+            'slug' => 'kozhikode-sample-spot',
+            'description' => 'Real Kozhikode test entry.',
+            'state' => 'Kerala',
+            'district' => 'Kozhikode',
+            'locality' => 'Beypore',
+            'latitude' => 11.1676,
+            'longitude' => 75.8058,
+            'verification_status' => Place::STATUS_APPROVED,
+        ]);
+
+        $this->getJson('/api/places?district=Calicut')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.district', 'Kozhikode');
+
+        $this->getJson('/api/places?district=Kollam')
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        // Turn-by-turn steps via OSRM proxy
+        Http::fake([
+            'https://router.project-osrm.org/route/v1/driving/*' => Http::response([
+                'code' => 'Ok',
+                'routes' => [[
+                    'distance' => 12000,
+                    'duration' => 900,
+                    'geometry' => ['coordinates' => [[75.37, 11.87], [75.38, 11.88]]],
+                    'legs' => [[
+                        'distance' => 12000,
+                        'duration' => 900,
+                        'steps' => [[
+                            'distance' => 500,
+                            'duration' => 60,
+                            'name' => 'NH 66',
+                            'maneuver' => ['type' => 'turn', 'modifier' => 'left', 'location' => [75.37, 11.87]],
+                        ]],
+                    ]],
+                ]],
+            ], 200),
+        ]);
+
+        $this->postJson('/api/location/trip-route', [
+            'waypoints' => [
+                ['lat' => 11.8745, 'lng' => 75.3704],
+                ['lat' => 11.9841, 'lng' => 75.6766],
+            ],
+            'steps' => true,
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.total_distance_km', 12)
+            ->assertJsonPath('data.segments.0.steps.0.instruction', 'Turn left onto NH 66');
     }
 
     public function test_reverse_geocode_resolves_kannur_district_accurately(): void

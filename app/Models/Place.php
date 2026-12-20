@@ -33,9 +33,12 @@ class Place extends Model
         'slug',
         'short_description',
         'description',
+        'state',
         'district',
+        'location_id',
         'area',
         'locality',
+        'local_body_type',
         'address',
         'postal_code',
         'latitude',
@@ -108,6 +111,11 @@ class Place extends Model
     public function category(): BelongsTo
     {
         return $this->belongsTo(Category::class);
+    }
+
+    public function location(): BelongsTo
+    {
+        return $this->belongsTo(Location::class);
     }
 
     public function images(): HasMany

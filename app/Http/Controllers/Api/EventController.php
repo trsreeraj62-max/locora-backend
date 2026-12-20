@@ -105,8 +105,25 @@ class EventController extends Controller
         $this->authorize('create', Event::class);
 
         $data = $request->validated();
-        $imagePath = null;
+        $normDistrict = LocationController::normalizeDistrict($data['district'] ?? null) ?? $data['district'];
+        $data['district'] = $normDistrict;
 
+        // Prevent duplicate event submissions (same title, district, and start_date)
+        $duplicateExists = Event::withTrashed()
+            ->whereRaw('LOWER(title) = ?', [strtolower(trim($data['title']))])
+            ->where('district', $normDistrict)
+            ->whereDate('start_date', $data['start_date'])
+            ->whereNull('deleted_at')
+            ->exists();
+
+        if ($duplicateExists) {
+            return $this->errorResponse(
+                'An event with this same title, district, and date has already been submitted.',
+                409
+            );
+        }
+
+        $imagePath = null;
         if ($request->hasFile('image')) {
             $imagePath = $this->imageService->store($request->file('image'), 'events');
         }

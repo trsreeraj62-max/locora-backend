@@ -10,6 +10,7 @@ use App\Http\Resources\PlaceImageResource;
 use App\Http\Resources\PlaceMapMarkerResource;
 use App\Http\Resources\PlaceResource;
 use App\Models\Evidence;
+use App\Models\Location;
 use App\Models\Place;
 use App\Models\PlaceImage;
 use App\Services\GeoSearchService;
@@ -62,11 +63,25 @@ class PlaceController extends Controller
             });
         }
 
+        if ($state = $request->query('state')) {
+            $query->where('state', $state);
+        }
+
+        if ($locationId = $request->query('location_id')) {
+            $query->where('location_id', $locationId);
+        }
+
+        if ($localBodyType = $request->query('local_body_type')) {
+            $query->where('local_body_type', $localBodyType);
+        }
+
         if ($area = $request->query('area')) {
             $areaSlug = strtolower(str_ireplace('payyannur', 'payyanur', trim($area)));
-            if (in_array($areaSlug, ['kannur', 'payyanur', 'cherupuzha'], true)) {
-                $query->where('area', $areaSlug);
-            }
+            $query->where(function ($q) use ($areaSlug, $area) {
+                $q->where('area', $areaSlug)
+                    ->orWhere('locality', 'like', "%{$area}%")
+                    ->orWhere('locality', 'like', "%{$areaSlug}%");
+            });
         }
 
         if ($locality = $request->query('locality')) {
@@ -85,15 +100,18 @@ class PlaceController extends Controller
             $query->whereHas('category', fn ($q) => $q->where('slug', $categorySlug));
         }
 
-        if ($area = $request->query('area')) {
-            $areaSlug = strtolower(str_ireplace('payyannur', 'payyanur', trim($area)));
-            if (in_array($areaSlug, ['kannur', 'payyanur', 'cherupuzha'], true)) {
-                $query->where('area', $areaSlug);
+        if ($categoriesCsv = $request->query('categories')) {
+            $slugs = array_values(array_filter(array_map('trim', explode(',', (string) $categoriesCsv))));
+            if ($slugs) {
+                $query->whereHas('category', fn ($q) => $q->whereIn('slug', $slugs));
             }
         }
 
         if ($district = $request->query('district')) {
-            $query->where('district', $district);
+            $normDistrict = LocationController::normalizeDistrict($district);
+            if ($normDistrict && ! in_array(strtolower($normDistrict), ['kerala', 'all'], true)) {
+                $query->where('district', $normDistrict);
+            }
         }
 
         if ($listingType = $request->query('listing_type')) {
@@ -130,7 +148,7 @@ class PlaceController extends Controller
             default => $query->orderByDesc('avg_rating')->orderByDesc('reviews_count'),
         };
 
-        $perPage = min(200, max(1, (int) $request->query('per_page', 12)));
+        $perPage = min(500, max(1, (int) $request->query('per_page', 12)));
         $places = $query->paginate($perPage);
 
         if ($hasCoords) {
@@ -170,13 +188,26 @@ class PlaceController extends Controller
 
         if ($area = $request->query('area')) {
             $areaSlug = strtolower(str_ireplace('payyannur', 'payyanur', trim($area)));
-            if (in_array($areaSlug, ['kannur', 'payyanur', 'cherupuzha'], true)) {
-                $query->where('area', $areaSlug);
-            }
+            $query->where(function ($q) use ($areaSlug, $area) {
+                $q->where('area', $areaSlug)
+                    ->orWhere('locality', 'like', "%{$area}%")
+                    ->orWhere('locality', 'like', "%{$areaSlug}%");
+            });
+        }
+
+        if ($locality = $request->query('locality')) {
+            $locNorm = str_ireplace('payyannur', 'payyanur', trim($locality));
+            $query->where(function ($q) use ($locality, $locNorm) {
+                $q->where('locality', 'like', "%{$locality}%")
+                    ->orWhere('locality', 'like', "%{$locNorm}%");
+            });
         }
 
         if ($district = $request->query('district')) {
-            $query->where('district', $district);
+            $normDistrict = LocationController::normalizeDistrict($district);
+            if ($normDistrict && ! in_array(strtolower($normDistrict), ['kerala', 'all'], true)) {
+                $query->where('district', $normDistrict);
+            }
         }
 
         if ($listingType = $request->query('listing_type')) {
@@ -197,7 +228,7 @@ class PlaceController extends Controller
             );
         }
 
-        $markers = $query->orderByDesc('avg_rating')->orderByDesc('reviews_count')->limit(250)->get();
+        $markers = $query->orderByDesc('avg_rating')->orderByDesc('reviews_count')->limit(500)->get();
 
         if ($hasCoords) {
             $markers = $this->geoService->attachDistances($markers, (float) $lat, (float) $lng);
@@ -267,8 +298,33 @@ class PlaceController extends Controller
             $data['description'] = $data['short_description'];
         }
 
+        $normDistrict = LocationController::normalizeDistrict($data['district'] ?? null) ?? ($data['district'] ?? null);
+        if ($normDistrict) {
+            $data['district'] = $normDistrict;
+        }
+        $locationId = null;
+        if ($normDistrict && ! empty($data['locality'])) {
+            $loc = Location::firstOrCreate(
+                [
+                    'state' => 'Kerala',
+                    'district' => $normDistrict,
+                    'slug' => Str::slug($data['locality']),
+                ],
+                [
+                    'name' => trim($data['locality']),
+                    'local_body_type' => $data['local_body_type'] ?? 'locality',
+                    'source' => 'contributor_submitted',
+                    'is_active' => true,
+                ]
+            );
+            $locationId = $loc->id;
+            $data['local_body_type'] = $data['local_body_type'] ?? $loc->local_body_type;
+        }
+
         $place = Place::create([
             ...$data,
+            'state' => 'Kerala',
+            'location_id' => $locationId,
             'contributor_id' => $request->user()->id,
             'listing_type' => $data['listing_type'] ?? Place::TYPE_PLACE,
             'slug' => $slug,

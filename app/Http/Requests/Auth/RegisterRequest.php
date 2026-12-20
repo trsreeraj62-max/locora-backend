@@ -14,6 +14,22 @@ class RegisterRequest extends FormRequest
         return true;
     }
 
+    protected function prepareForValidation(): void
+    {
+        $role = $this->input('role');
+        if (is_string($role)) {
+            $normalizedRole = strtolower(trim($role));
+            if ($normalizedRole === 'local contributor' || $normalizedRole === 'local_contributor') {
+                $normalizedRole = Role::CONTRIBUTOR;
+            }
+            $this->merge(['role' => $normalizedRole]);
+        }
+
+        if (is_string($this->input('email'))) {
+            $this->merge(['email' => strtolower(trim($this->input('email')))]);
+        }
+    }
+
     public function rules(): array
     {
         return [
@@ -28,6 +44,16 @@ class RegisterRequest extends FormRequest
             'declaration_accepted' => ['required', 'accepted'],
             'declaration_version' => ['nullable', 'string', 'max:32'],
             'device_name' => ['nullable', 'string', 'max:80'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'password.min' => 'Password must be at least 8 characters and include both letters and numbers.',
+            'email.unique' => 'An account with this email address already exists. Please sign in instead.',
+            'role.in' => 'Public registration allows only Visitor or Local Contributor accounts.',
+            'declaration_accepted.accepted' => 'Please accept the LOCORA declaration before creating your account.',
         ];
     }
 }

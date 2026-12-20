@@ -59,6 +59,10 @@ Route::prefix('auth')->group(function () {
 |--------------------------------------------------------------------------
 */
 Route::middleware('throttle:api')->group(function () {
+    // Kerala-wide Geographic Hierarchy (14 districts -> LSGs/towns/localities)
+    Route::get('/locations/districts', [LocationController::class, 'districts']);
+    Route::get('/locations/localities', [LocationController::class, 'localities']);
+
     // Categories
     Route::get('/categories', [CategoryController::class, 'index']);
 
