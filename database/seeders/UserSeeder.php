@@ -10,7 +10,8 @@ use Illuminate\Support\Facades\Hash;
 class UserSeeder extends Seeder
 {
     /**
-     * Seeds four local development accounts (NEVER use these credentials in production).
+     * Seeds three local development accounts matching the three-role architecture
+     * (NEVER use these credentials in production).
      */
     public function run(): void
     {
@@ -42,23 +43,13 @@ class UserSeeder extends Seeder
                 'status' => 'active',
             ],
             [
-                'name' => 'Karthik Varma (Moderator)',
-                'email' => 'moderator@locora.test',
-                'password' => 'Moderator@123',
-                'role_id' => $roles[Role::MODERATOR],
-                'phone' => '+91 98470 00003',
-                'district' => 'Thrissur',
-                'bio' => 'Community verifier ensuring accurate location details and safety info.',
-                'status' => 'active',
-            ],
-            [
                 'name' => 'LOCORA Admin',
                 'email' => 'admin@locora.test',
                 'password' => 'Admin@123',
                 'role_id' => $roles[Role::ADMIN],
-                'phone' => '+91 98470 00004',
+                'phone' => '+91 98470 00003',
                 'district' => 'Thiruvananthapuram',
-                'bio' => 'Platform administrator for Hidden Kerala / LOCORA.',
+                'bio' => 'Platform administrator overseeing verification, moderation, reports, and community safety.',
                 'status' => 'active',
             ],
         ];

@@ -2,11 +2,14 @@
 
 use App\Http\Controllers\Api\AdminController;
 use App\Http\Controllers\Api\AdminDashboardController;
+use App\Http\Controllers\Api\AdminVerificationController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\CategoryController;
 use App\Http\Controllers\Api\ContributionController;
+use App\Http\Controllers\Api\EssentialServiceController;
 use App\Http\Controllers\Api\EventController;
-use App\Http\Controllers\Api\ModeratorController;
+use App\Http\Controllers\Api\GalleryController;
+use App\Http\Controllers\Api\LocationController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\PlaceController;
 use App\Http\Controllers\Api\ProfileController;
@@ -20,13 +23,14 @@ use Illuminate\Support\Facades\Route;
 
 /*
 |--------------------------------------------------------------------------
-| Public Health Check (kept compatible with locora-frontend)
+| Public Health Check
 |--------------------------------------------------------------------------
 */
 Route::get('/health', function () {
     return response()->json([
         'success' => true,
         'message' => 'LOCORA API is working!',
+        'roles' => ['visitor', 'contributor', 'admin'],
     ]);
 });
 
@@ -65,15 +69,23 @@ Route::middleware('throttle:api')->group(function () {
     // Events
     Route::get('/events', [EventController::class, 'index']);
     Route::get('/events/{event}', [EventController::class, 'show']);
+
+    // Community Photo Gallery (approved photos only)
+    Route::get('/gallery', [GalleryController::class, 'index']);
+});
+
+// Nearby Essential Services & Reverse Geocoding (rate-limited & cached)
+Route::middleware('throttle:essential-services')->group(function () {
+    Route::get('/essential-services', [EssentialServiceController::class, 'index']);
+    Route::get('/location/reverse-geocode', [LocationController::class, 'reverseGeocode']);
 });
 
 /*
 |--------------------------------------------------------------------------
-| Authenticated User Endpoints (All Active Roles)
+| Authenticated User Endpoints (visitor, contributor, admin)
 |--------------------------------------------------------------------------
 */
 Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function () {
-    // Legacy alias returning consistent JSON
     Route::get('/user', [AuthController::class, 'me']);
 
     // Profile
@@ -109,8 +121,16 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function ()
         Route::get('/{trip}/export', [TripController::class, 'export']);
     });
 
-    // Reports & Notifications
+    // Content & Photo Reports
     Route::post('/reports', [ReportController::class, 'store']);
+
+    // Incorrect Location Reporting (strictly rate-limited)
+    Route::middleware('throttle:location-reports')->group(function () {
+        Route::post('/places/{place}/report-location', [ReportController::class, 'storeLocationReport']);
+    });
+    Route::get('/my-location-reports', [ReportController::class, 'myLocationReports']);
+
+    // Notifications
     Route::prefix('notifications')->group(function () {
         Route::get('/', [NotificationController::class, 'index']);
         Route::patch('/read-all', [NotificationController::class, 'markAllRead']);
@@ -119,11 +139,11 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function ()
 
     /*
     |----------------------------------------------------------------------
-    | Contributor Endpoints (contributor, moderator, admin)
+    | Local Contributor Endpoints (contributor, admin)
     |----------------------------------------------------------------------
     */
-    Route::middleware('role:contributor,moderator,admin')->group(function () {
-        // Places & Business submissions
+    Route::middleware('role:contributor,admin')->group(function () {
+        // Places & Business submissions (max 3 photos per submission)
         Route::post('/places', [PlaceController::class, 'store']);
         Route::put('/places/{place}', [PlaceController::class, 'update']);
         Route::delete('/places/{place}', [PlaceController::class, 'destroy']);
@@ -136,35 +156,24 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function ()
         Route::put('/events/{event}', [EventController::class, 'update']);
         Route::delete('/events/{event}', [EventController::class, 'destroy']);
 
-        // Contributions dashboard
+        // Community Photo Gallery contributions
+        Route::post('/gallery', [GalleryController::class, 'store']);
+        Route::get('/my-gallery', [GalleryController::class, 'myPhotos']);
+        Route::delete('/gallery/{image}', [GalleryController::class, 'destroy']);
+
+        // Contributions dashboard & correction responses
         Route::prefix('contributions')->group(function () {
             Route::get('/', [ContributionController::class, 'index']);
             Route::post('/', [ContributionController::class, 'store']);
             Route::get('/{place}', [ContributionController::class, 'show']);
             Route::put('/{place}', [ContributionController::class, 'update']);
+            Route::post('/{place}/respond-correction', [ContributionController::class, 'respondToCorrection']);
         });
     });
 
     /*
     |----------------------------------------------------------------------
-    | Moderator Endpoints (moderator, admin)
-    |----------------------------------------------------------------------
-    */
-    Route::middleware('role:moderator,admin')->prefix('moderator')->group(function () {
-        Route::get('/submissions', [ModeratorController::class, 'submissions']);
-        Route::get('/submissions/{place}', [ModeratorController::class, 'showSubmission']);
-        Route::get('/submissions/{place}/history', [ModeratorController::class, 'history']);
-        Route::post('/submissions/{place}/approve', [ModeratorController::class, 'approve']);
-        Route::post('/submissions/{place}/reject', [ModeratorController::class, 'reject']);
-        Route::post('/submissions/{place}/reverify', [ModeratorController::class, 'reverify']);
-        Route::patch('/reviews/{review}', [ModeratorController::class, 'moderateReview']);
-        Route::post('/events/{event}/approve', [ModeratorController::class, 'approveEvent']);
-        Route::post('/events/{event}/reject', [ModeratorController::class, 'rejectEvent']);
-    });
-
-    /*
-    |----------------------------------------------------------------------
-    | Administrator Endpoints (admin only)
+    | Administrator Endpoints (admin only — includes all verification & moderation)
     |----------------------------------------------------------------------
     */
     Route::middleware('role:admin')->group(function () {
@@ -181,16 +190,46 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function ()
 
         Route::prefix('admin')->group(function () {
             Route::get('/dashboard', [AdminDashboardController::class, 'index']);
+
+            // User management
             Route::get('/users', [UserController::class, 'index']);
             Route::patch('/users/{user}/status', [UserController::class, 'updateStatus']);
             Route::patch('/users/{user}/role', [UserController::class, 'updateRole']);
+
+            // Places & Events directory
             Route::get('/places', [AdminController::class, 'places']);
             Route::delete('/places/{place}', [PlaceController::class, 'destroy']);
             Route::get('/events', [AdminController::class, 'events']);
             Route::delete('/events/{event}', [EventController::class, 'destroy']);
+
+            // Verification & Moderation (transferred from removed Moderator role)
+            Route::get('/submissions', [AdminVerificationController::class, 'submissions']);
+            Route::get('/submissions/{place}', [AdminVerificationController::class, 'showSubmission']);
+            Route::get('/submissions/{place}/history', [AdminVerificationController::class, 'history']);
+            Route::post('/submissions/{place}/approve', [AdminVerificationController::class, 'approve']);
+            Route::post('/submissions/{place}/reject', [AdminVerificationController::class, 'reject']);
+            Route::post('/submissions/{place}/request-correction', [AdminVerificationController::class, 'requestCorrection']);
+            Route::post('/submissions/{place}/reverify', [AdminVerificationController::class, 'reverify']);
+            Route::post('/submissions/{place}/outdated', [AdminVerificationController::class, 'markOutdated']);
+            Route::post('/verification/refresh-freshness', [AdminVerificationController::class, 'refreshFreshness']);
+            Route::patch('/reviews/{review}', [AdminVerificationController::class, 'moderateReview']);
+            Route::post('/events/{event}/approve', [AdminVerificationController::class, 'approveEvent']);
+            Route::post('/events/{event}/reject', [AdminVerificationController::class, 'rejectEvent']);
+
+            // Content & Photo Reports
             Route::get('/reports', [AdminController::class, 'reports']);
             Route::patch('/reports/{report}', [AdminController::class, 'updateReport']);
-            Route::get('/moderators', [AdminController::class, 'moderators']);
+
+            // Incorrect Location Reports
+            Route::get('/location-reports', [AdminController::class, 'locationReports']);
+            Route::patch('/location-reports/{report}', [AdminController::class, 'updateLocationReport']);
+
+            // Community Photo Gallery administration
+            Route::get('/gallery', [GalleryController::class, 'adminIndex']);
+            Route::post('/gallery/{image}/approve', [GalleryController::class, 'approve']);
+            Route::post('/gallery/{image}/reject', [GalleryController::class, 'reject']);
+            Route::patch('/gallery/{image}', [GalleryController::class, 'updateAssociation']);
+            Route::delete('/gallery/{image}', [GalleryController::class, 'destroy']);
         });
     });
 });

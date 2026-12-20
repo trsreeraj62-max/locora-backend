@@ -205,7 +205,7 @@ class CommunityTripAndAdminTest extends TestCase
 
         $this->app['auth']->forgetGuards();
         $this->withToken($aToken)
-            ->postJson("/api/moderator/events/{$eventId}/approve", ['is_recommended' => true])
+            ->postJson("/api/admin/events/{$eventId}/approve", ['is_recommended' => true])
             ->assertOk();
 
         $this->app['auth']->forgetGuards();

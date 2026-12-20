@@ -14,7 +14,8 @@ class VerificationRecord extends Model
     protected $fillable = [
         'verifiable_type',
         'verifiable_id',
-        'moderator_id',
+        'admin_id',
+        'action',
         'previous_status',
         'new_status',
         'reason',
@@ -26,8 +27,8 @@ class VerificationRecord extends Model
         return $this->morphTo();
     }
 
-    public function moderator(): BelongsTo
+    public function admin(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'moderator_id');
+        return $this->belongsTo(User::class, 'admin_id');
     }
 }

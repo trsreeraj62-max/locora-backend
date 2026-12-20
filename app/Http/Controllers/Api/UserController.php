@@ -82,7 +82,6 @@ class UserController extends Controller
             'role' => ['required', 'string', Rule::in([
                 Role::VISITOR,
                 Role::CONTRIBUTOR,
-                Role::MODERATOR,
                 Role::ADMIN,
             ])],
         ]);

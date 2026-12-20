@@ -14,6 +14,6 @@ class ReviewPolicy
 
     public function delete(User $user, Review $review): bool
     {
-        return $review->user_id === $user->id || $user->isModerator();
+        return $review->user_id === $user->id || $user->isAdmin();
     }
 }

@@ -18,6 +18,9 @@ class Place extends Model
     public const STATUS_APPROVED = 'approved';
     public const STATUS_REJECTED = 'rejected';
     public const STATUS_REVERIFICATION = 'requires_reverification';
+    public const STATUS_OUTDATED = 'outdated';
+
+    public const MAX_SUBMISSION_PHOTOS = 3;
 
     public const TYPE_PLACE = 'place';
     public const TYPE_BUSINESS = 'business';
@@ -43,8 +46,11 @@ class Place extends Model
         'price_range',
         'verification_status',
         'rejection_reason',
+        'correction_notes',
+        'contributor_response',
         'verified_by',
         'verified_at',
+        'last_checked_at',
         'avg_rating',
         'reviews_count',
         'visits_count',
@@ -60,6 +66,7 @@ class Place extends Model
             'entry_fee' => 'float',
             'facilities' => 'array',
             'verified_at' => 'datetime',
+            'last_checked_at' => 'datetime',
             'avg_rating' => 'float',
             'reviews_count' => 'integer',
             'visits_count' => 'integer',
@@ -86,6 +93,21 @@ class Place extends Model
     public function images(): HasMany
     {
         return $this->hasMany(PlaceImage::class)->orderByDesc('is_primary')->orderBy('sort_order');
+    }
+
+    public function approvedImages(): HasMany
+    {
+        return $this->hasMany(PlaceImage::class)
+            ->where('status', PlaceImage::STATUS_APPROVED)
+            ->orderByDesc('is_primary')
+            ->orderBy('sort_order');
+    }
+
+    public function locationReports(): MorphMany
+    {
+        return $this->morphMany(Report::class, 'reportable')
+            ->where('report_category', Report::CATEGORY_INCORRECT_LOCATION)
+            ->latest();
     }
 
     public function events(): HasMany
@@ -136,6 +158,52 @@ class Place extends Model
     public function scopeApproved(Builder $query): Builder
     {
         return $query->where('verification_status', self::STATUS_APPROVED);
+    }
+
+    public function scopePubliclyVisible(Builder $query): Builder
+    {
+        return $query->whereIn('verification_status', [
+            self::STATUS_APPROVED,
+            self::STATUS_REVERIFICATION,
+            self::STATUS_OUTDATED,
+        ]);
+    }
+
+    public function getVerificationLabelAttribute(): string
+    {
+        return match ($this->verification_status) {
+            self::STATUS_APPROVED => 'Verified',
+            self::STATUS_REVERIFICATION => 'Needs Re-check',
+            self::STATUS_OUTDATED => 'Outdated',
+            self::STATUS_REJECTED => 'Rejected',
+            default => 'Pending',
+        };
+    }
+
+    /**
+     * Evaluate age-based freshness rules:
+     * - After 6 months since verified_at -> Needs Re-check (requires_reverification)
+     * - After 12 months since verified_at -> Outdated (outdated)
+     */
+    public function evaluateFreshnessStatus(): string
+    {
+        if (! $this->verified_at || ! in_array($this->verification_status, [
+            self::STATUS_APPROVED,
+            self::STATUS_REVERIFICATION,
+            self::STATUS_OUTDATED,
+        ], true)) {
+            return $this->verification_status;
+        }
+
+        $months = $this->verified_at->diffInMonths(now());
+        if ($months >= 12) {
+            return self::STATUS_OUTDATED;
+        }
+        if ($months >= 6) {
+            return self::STATUS_REVERIFICATION;
+        }
+
+        return $this->verification_status;
     }
 
     /**

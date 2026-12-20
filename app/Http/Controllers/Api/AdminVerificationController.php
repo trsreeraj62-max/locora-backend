@@ -16,7 +16,11 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
-class ModeratorController extends Controller
+/**
+ * Handles all verification, moderation, correction-request, re-verification,
+ * and freshness-audit responsibilities — exclusively for Administrators.
+ */
+class AdminVerificationController extends Controller
 {
     public function __construct(private NotificationService $notificationService)
     {
@@ -42,10 +46,33 @@ class ModeratorController extends Controller
             );
         }
 
-        $query = Place::with(['category', 'images', 'contributor', 'evidence.submitter'])->latest();
+        $query = Place::with([
+            'category',
+            'images.uploader',
+            'contributor',
+            'verifier',
+            'evidence.submitter',
+            'verificationRecords.admin',
+        ])->latest();
+
+        if ($type === 'businesses') {
+            $query->where('listing_type', Place::TYPE_BUSINESS);
+        } elseif ($type === 'destinations') {
+            $query->where('listing_type', Place::TYPE_PLACE);
+        }
+
         if ($status !== 'all') {
             $query->where('verification_status', $status);
         }
+
+        if ($search = $request->query('q')) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('district', 'like', "%{$search}%")
+                    ->orWhere('address', 'like', "%{$search}%");
+            });
+        }
+
         $places = $query->paginate($perPage);
 
         return $this->paginatedResponse(
@@ -59,11 +86,11 @@ class ModeratorController extends Controller
     {
         $place->load([
             'category',
-            'images',
+            'images.uploader',
             'contributor',
             'verifier',
             'evidence.submitter',
-            'verificationRecords.moderator',
+            'verificationRecords.admin',
         ]);
 
         return $this->successResponse(
@@ -74,7 +101,7 @@ class ModeratorController extends Controller
 
     public function history(Place $place): JsonResponse
     {
-        $records = $place->verificationRecords()->with('moderator')->get();
+        $records = $place->verificationRecords()->with('admin')->get();
 
         return $this->successResponse(
             VerificationRecordResource::collection($records),
@@ -93,17 +120,20 @@ class ModeratorController extends Controller
         $place->update([
             'verification_status' => Place::STATUS_APPROVED,
             'rejection_reason' => null,
+            'correction_notes' => null,
             'verified_by' => $request->user()->id,
             'verified_at' => now(),
+            'last_checked_at' => now(),
         ]);
 
         VerificationRecord::create([
             'verifiable_type' => Place::class,
             'verifiable_id' => $place->id,
-            'moderator_id' => $request->user()->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'approved',
             'previous_status' => $previousStatus,
             'new_status' => Place::STATUS_APPROVED,
-            'notes' => $validated['notes'] ?? 'Approved by moderator.',
+            'notes' => $validated['notes'] ?? 'Approved by administrator.',
         ]);
 
         $place->refreshStats();
@@ -112,15 +142,15 @@ class ModeratorController extends Controller
             $place->contributor_id,
             'place_approved',
             'Submission Approved',
-            "Your submission \"{$place->name}\" has been verified and is now live on LOCORA.",
+            "Your submission \"{$place->name}\" has been verified by an administrator and is now live on LOCORA.",
             ['place_id' => $place->id]
         );
 
-        $place->load(['category', 'images', 'verifier', 'verificationRecords.moderator']);
+        $place->load(['category', 'images.uploader', 'verifier', 'verificationRecords.admin']);
 
         return $this->successResponse(
             new PlaceResource($place),
-            'Submission approved successfully.'
+            'Submission approved and verified successfully.'
         );
     }
 
@@ -138,12 +168,14 @@ class ModeratorController extends Controller
             'rejection_reason' => $validated['reason'],
             'verified_by' => $request->user()->id,
             'verified_at' => now(),
+            'last_checked_at' => now(),
         ]);
 
         VerificationRecord::create([
             'verifiable_type' => Place::class,
             'verifiable_id' => $place->id,
-            'moderator_id' => $request->user()->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'rejected',
             'previous_status' => $previousStatus,
             'new_status' => Place::STATUS_REJECTED,
             'reason' => $validated['reason'],
@@ -156,15 +188,57 @@ class ModeratorController extends Controller
             $place->contributor_id,
             'place_rejected',
             'Submission Rejected',
-            "Your submission \"{$place->name}\" was rejected. Reason: {$validated['reason']}",
+            "Your submission \"{$place->name}\" was rejected by an administrator. Reason: {$validated['reason']}",
             ['place_id' => $place->id, 'reason' => $validated['reason']]
         );
 
-        $place->load(['category', 'images', 'verifier', 'verificationRecords.moderator']);
+        $place->load(['category', 'images.uploader', 'verifier', 'verificationRecords.admin']);
 
         return $this->successResponse(
             new PlaceResource($place),
             'Submission rejected successfully.'
+        );
+    }
+
+    public function requestCorrection(Request $request, Place $place): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:1000'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $previousStatus = $place->verification_status;
+
+        $place->update([
+            'verification_status' => Place::STATUS_PENDING,
+            'correction_notes' => $validated['reason'],
+            'last_checked_at' => now(),
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => Place::class,
+            'verifiable_id' => $place->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'correction_requested',
+            'previous_status' => $previousStatus,
+            'new_status' => Place::STATUS_PENDING,
+            'reason' => $validated['reason'],
+            'notes' => $validated['notes'] ?? 'Administrator requested corrections from contributor.',
+        ]);
+
+        $this->notificationService->send(
+            $place->contributor_id,
+            'place_correction_requested',
+            'Corrections Requested',
+            "An administrator requested corrections for \"{$place->name}\": {$validated['reason']}",
+            ['place_id' => $place->id, 'reason' => $validated['reason']]
+        );
+
+        $place->load(['category', 'images.uploader', 'verificationRecords.admin']);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            'Correction request sent to contributor.'
         );
     }
 
@@ -180,12 +254,14 @@ class ModeratorController extends Controller
         $place->update([
             'verification_status' => Place::STATUS_REVERIFICATION,
             'rejection_reason' => $validated['reason'],
+            'last_checked_at' => now(),
         ]);
 
         VerificationRecord::create([
             'verifiable_type' => Place::class,
             'verifiable_id' => $place->id,
-            'moderator_id' => $request->user()->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'reverification_requested',
             'previous_status' => $previousStatus,
             'new_status' => Place::STATUS_REVERIFICATION,
             'reason' => $validated['reason'],
@@ -197,17 +273,118 @@ class ModeratorController extends Controller
         $this->notificationService->send(
             $place->contributor_id,
             'place_reverification',
-            'Re-verification Requested',
-            "\"{$place->name}\" has been flagged for re-verification. Reason: {$validated['reason']}",
+            'Re-check Requested',
+            "\"{$place->name}\" has been flagged as Needs Re-check. Reason: {$validated['reason']}",
             ['place_id' => $place->id, 'reason' => $validated['reason']]
         );
 
-        $place->load(['category', 'images', 'verificationRecords.moderator']);
+        $place->load(['category', 'images.uploader', 'verificationRecords.admin']);
 
         return $this->successResponse(
             new PlaceResource($place),
-            'Place marked for re-verification.'
+            'Place marked as Needs Re-check.'
         );
+    }
+
+    public function markOutdated(Request $request, Place $place): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:1000'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $previousStatus = $place->verification_status;
+
+        $place->update([
+            'verification_status' => Place::STATUS_OUTDATED,
+            'rejection_reason' => $validated['reason'],
+            'last_checked_at' => now(),
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => Place::class,
+            'verifiable_id' => $place->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'marked_outdated',
+            'previous_status' => $previousStatus,
+            'new_status' => Place::STATUS_OUTDATED,
+            'reason' => $validated['reason'],
+            'notes' => $validated['notes'] ?? null,
+        ]);
+
+        $this->notificationService->send(
+            $place->contributor_id,
+            'place_outdated',
+            'Destination Marked Outdated',
+            "\"{$place->name}\" has been marked as Outdated. Reason: {$validated['reason']}",
+            ['place_id' => $place->id, 'reason' => $validated['reason']]
+        );
+
+        $place->load(['category', 'images.uploader', 'verificationRecords.admin']);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            'Place marked as Outdated.'
+        );
+    }
+
+    /**
+     * Enforce the 6-month (Needs Re-check) and 12-month (Outdated) verification rules.
+     */
+    public function refreshFreshness(Request $request): JsonResponse
+    {
+        $now = now();
+        $sixMonthsAgo = $now->copy()->subMonths(6);
+        $twelveMonthsAgo = $now->copy()->subMonths(12);
+
+        $markedOutdated = 0;
+        $markedRecheck = 0;
+
+        $outdatedPlaces = Place::whereIn('verification_status', [Place::STATUS_APPROVED, Place::STATUS_REVERIFICATION])
+            ->whereNotNull('verified_at')
+            ->where('verified_at', '<=', $twelveMonthsAgo)
+            ->get();
+
+        foreach ($outdatedPlaces as $place) {
+            $prev = $place->verification_status;
+            $place->update(['verification_status' => Place::STATUS_OUTDATED]);
+            VerificationRecord::create([
+                'verifiable_type' => Place::class,
+                'verifiable_id' => $place->id,
+                'admin_id' => $request->user()->id,
+                'action' => 'auto_outdated_12m',
+                'previous_status' => $prev,
+                'new_status' => Place::STATUS_OUTDATED,
+                'reason' => 'Destination has not been re-verified within 12 months.',
+            ]);
+            $markedOutdated++;
+        }
+
+        $recheckPlaces = Place::where('verification_status', Place::STATUS_APPROVED)
+            ->whereNotNull('verified_at')
+            ->where('verified_at', '<=', $sixMonthsAgo)
+            ->where('verified_at', '>', $twelveMonthsAgo)
+            ->get();
+
+        foreach ($recheckPlaces as $place) {
+            $prev = $place->verification_status;
+            $place->update(['verification_status' => Place::STATUS_REVERIFICATION]);
+            VerificationRecord::create([
+                'verifiable_type' => Place::class,
+                'verifiable_id' => $place->id,
+                'admin_id' => $request->user()->id,
+                'action' => 'auto_recheck_6m',
+                'previous_status' => $prev,
+                'new_status' => Place::STATUS_REVERIFICATION,
+                'reason' => 'Destination exceeded 6 months since last verification and needs re-check.',
+            ]);
+            $markedRecheck++;
+        }
+
+        return $this->successResponse([
+            'marked_needs_recheck' => $markedRecheck,
+            'marked_outdated' => $markedOutdated,
+        ], 'Verification freshness rules applied successfully.');
     }
 
     public function moderateReview(Request $request, Review $review): JsonResponse
@@ -244,6 +421,7 @@ class ModeratorController extends Controller
         $event->update([
             'verification_status' => Event::STATUS_APPROVED,
             'rejection_reason' => null,
+            'correction_notes' => null,
             'verified_by' => $request->user()->id,
             'verified_at' => now(),
             'is_recommended' => $validated['is_recommended'] ?? $event->is_recommended,
@@ -252,10 +430,11 @@ class ModeratorController extends Controller
         VerificationRecord::create([
             'verifiable_type' => Event::class,
             'verifiable_id' => $event->id,
-            'moderator_id' => $request->user()->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'approved',
             'previous_status' => $previousStatus,
             'new_status' => Event::STATUS_APPROVED,
-            'notes' => $validated['notes'] ?? 'Event approved by moderator.',
+            'notes' => $validated['notes'] ?? 'Event approved by administrator.',
         ]);
 
         $this->notificationService->send(
@@ -293,7 +472,8 @@ class ModeratorController extends Controller
         VerificationRecord::create([
             'verifiable_type' => Event::class,
             'verifiable_id' => $event->id,
-            'moderator_id' => $request->user()->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'rejected',
             'previous_status' => $previousStatus,
             'new_status' => Event::STATUS_REJECTED,
             'reason' => $validated['reason'],

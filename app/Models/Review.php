@@ -39,7 +39,7 @@ class Review extends Model
         return $this->belongsTo(User::class);
     }
 
-    public function moderator(): BelongsTo
+    public function reviewedByAdmin(): BelongsTo
     {
         return $this->belongsTo(User::class, 'moderated_by');
     }

@@ -12,7 +12,6 @@ class Role extends Model
 
     public const VISITOR = 'visitor';
     public const CONTRIBUTOR = 'contributor';
-    public const MODERATOR = 'moderator';
     public const ADMIN = 'admin';
 
     protected $fillable = [

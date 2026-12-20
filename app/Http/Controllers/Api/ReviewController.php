@@ -17,7 +17,7 @@ class ReviewController extends Controller
 
         $query = $place->reviews()->with('user')->latest();
 
-        if (! $user?->isModerator()) {
+        if (! $user?->isAdmin()) {
             $query->where('status', 'published');
         }
 

@@ -6,11 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Models\Category;
 use App\Models\Event;
 use App\Models\Place;
+use App\Models\PlaceImage;
 use App\Models\Report;
 use App\Models\Review;
 use App\Models\Role;
 use App\Models\Trip;
 use App\Models\User;
+use App\Models\VerificationRecord;
 use App\Models\VisitConfirmation;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -36,6 +38,21 @@ class AdminDashboardController extends Controller
             ->limit(8)
             ->get();
 
+        $recentActivity = VerificationRecord::with('admin')
+            ->latest()
+            ->limit(10)
+            ->get()
+            ->map(fn ($r) => [
+                'id' => $r->id,
+                'action' => $r->action ?? $r->new_status,
+                'target_type' => class_basename($r->verifiable_type),
+                'target_id' => $r->verifiable_id,
+                'new_status' => $r->new_status,
+                'reason' => $r->reason,
+                'admin_name' => $r->admin?->name ?? 'Administrator',
+                'created_at' => $r->created_at?->toISOString(),
+            ]);
+
         $stats = [
             'users' => [
                 'total' => User::count(),
@@ -43,15 +60,15 @@ class AdminDashboardController extends Controller
                 'suspended' => User::where('status', 'suspended')->count(),
                 'visitors' => (int) ($usersByRole[Role::VISITOR] ?? 0),
                 'contributors' => (int) ($usersByRole[Role::CONTRIBUTOR] ?? 0),
-                'moderators' => (int) ($usersByRole[Role::MODERATOR] ?? 0),
                 'admins' => (int) ($usersByRole[Role::ADMIN] ?? 0),
             ],
             'places' => [
                 'total' => Place::count(),
-                'approved' => Place::where('verification_status', Place::STATUS_APPROVED)->count(),
                 'pending' => Place::where('verification_status', Place::STATUS_PENDING)->count(),
-                'rejected' => Place::where('verification_status', Place::STATUS_REJECTED)->count(),
+                'approved' => Place::where('verification_status', Place::STATUS_APPROVED)->count(),
                 'requires_reverification' => Place::where('verification_status', Place::STATUS_REVERIFICATION)->count(),
+                'outdated' => Place::where('verification_status', Place::STATUS_OUTDATED)->count(),
+                'rejected' => Place::where('verification_status', Place::STATUS_REJECTED)->count(),
                 'destinations' => Place::where('listing_type', Place::TYPE_PLACE)->count(),
                 'businesses' => Place::where('listing_type', Place::TYPE_BUSINESS)->count(),
             ],
@@ -59,6 +76,7 @@ class AdminDashboardController extends Controller
                 'total' => Event::count(),
                 'approved' => Event::where('verification_status', Event::STATUS_APPROVED)->count(),
                 'pending' => Event::where('verification_status', Event::STATUS_PENDING)->count(),
+                'rejected' => Event::where('verification_status', Event::STATUS_REJECTED)->count(),
                 'upcoming' => Event::where('verification_status', Event::STATUS_APPROVED)->whereDate('start_date', '>', $today)->count(),
                 'ongoing' => Event::where('verification_status', Event::STATUS_APPROVED)
                     ->whereDate('start_date', '<=', $today)
@@ -67,6 +85,12 @@ class AdminDashboardController extends Controller
                 'past' => Event::where('verification_status', Event::STATUS_APPROVED)
                     ->whereRaw('COALESCE(end_date, start_date) < ?', [$today])
                     ->count(),
+            ],
+            'gallery' => [
+                'total' => PlaceImage::count(),
+                'pending' => PlaceImage::where('status', PlaceImage::STATUS_PENDING)->count(),
+                'approved' => PlaceImage::where('status', PlaceImage::STATUS_APPROVED)->count(),
+                'rejected' => PlaceImage::where('status', PlaceImage::STATUS_REJECTED)->count(),
             ],
             'community' => [
                 'reviews_total' => Review::count(),
@@ -78,11 +102,19 @@ class AdminDashboardController extends Controller
             ],
             'reports' => [
                 'total' => Report::count(),
-                'open' => Report::where('status', 'open')->count(),
-                'reviewing' => Report::where('status', 'reviewing')->count(),
-                'resolved' => Report::where('status', 'resolved')->count(),
+                'pending' => Report::where('status', Report::STATUS_PENDING)->count(),
+                'under_review' => Report::where('status', Report::STATUS_UNDER_REVIEW)->count(),
+                'resolved' => Report::where('status', Report::STATUS_RESOLVED)->count(),
+                'rejected' => Report::where('status', Report::STATUS_REJECTED)->count(),
+                'location_pending' => Report::where('report_category', Report::CATEGORY_INCORRECT_LOCATION)
+                    ->whereIn('status', [Report::STATUS_PENDING, Report::STATUS_UNDER_REVIEW])
+                    ->count(),
+                'content_pending' => Report::where('report_category', '!=', Report::CATEGORY_INCORRECT_LOCATION)
+                    ->whereIn('status', [Report::STATUS_PENDING, Report::STATUS_UNDER_REVIEW])
+                    ->count(),
             ],
             'top_districts' => $topDistricts,
+            'recent_activity' => $recentActivity,
         ];
 
         return $this->successResponse(

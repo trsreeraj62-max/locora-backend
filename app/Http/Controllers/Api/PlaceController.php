@@ -32,11 +32,17 @@ class PlaceController extends Controller
         $query = Place::with(['category', 'images', 'contributor']);
         $user = $request->user('sanctum');
 
-        // Public users only see approved places unless moderator/admin requests otherwise.
-        if ($user?->isModerator() && $request->has('status')) {
-            $query->where('verification_status', $request->query('status'));
-        } elseif (! $user?->isModerator() || $request->boolean('verified_only', true)) {
-            $query->where('verification_status', Place::STATUS_APPROVED);
+        // Public users only see publicly visible places unless admin requests otherwise.
+        if ($user?->isAdmin() && $request->has('status')) {
+            if ($request->query('status') !== 'all') {
+                $query->where('verification_status', $request->query('status'));
+            }
+        } elseif (! $user?->isAdmin() || $request->boolean('verified_only', true)) {
+            $query->whereIn('verification_status', [
+                Place::STATUS_APPROVED,
+                Place::STATUS_REVERIFICATION,
+                Place::STATUS_OUTDATED,
+            ]);
         }
 
         if ($search = $request->query('q')) {
@@ -114,8 +120,12 @@ class PlaceController extends Controller
 
     public function mapMarkers(Request $request): JsonResponse
     {
-        $query = Place::with(['category', 'images'])
-            ->where('verification_status', Place::STATUS_APPROVED);
+        $query = Place::with(['category', 'approvedImages'])
+            ->whereIn('verification_status', [
+                Place::STATUS_APPROVED,
+                Place::STATUS_REVERIFICATION,
+                Place::STATUS_OUTDATED,
+            ]);
 
         if ($search = $request->query('q')) {
             $query->where(function ($q) use ($search) {
@@ -166,16 +176,23 @@ class PlaceController extends Controller
     {
         $user = $request->user('sanctum');
 
-        if ($place->verification_status !== Place::STATUS_APPROVED) {
-            if (! $user || ($place->contributor_id !== $user->id && ! $user->isModerator())) {
+        $isPubliclyVisible = in_array($place->verification_status, [
+            Place::STATUS_APPROVED,
+            Place::STATUS_REVERIFICATION,
+            Place::STATUS_OUTDATED,
+        ], true);
+
+        if (! $isPubliclyVisible) {
+            if (! $user || ($place->contributor_id !== $user->id && ! $user->isAdmin())) {
                 return $this->errorResponse('This place is not publicly available.', 404);
             }
         }
 
-        $relations = ['category', 'images', 'contributor', 'verifier'];
-        if ($user && ($place->contributor_id === $user->id || $user->isModerator())) {
+        $relations = ['category', 'approvedImages.uploader', 'contributor', 'verifier'];
+        if ($user && ($place->contributor_id === $user->id || $user->isAdmin())) {
+            $relations[] = 'images.uploader';
             $relations[] = 'evidence.submitter';
-            $relations[] = 'verificationRecords.moderator';
+            $relations[] = 'verificationRecords.admin';
         }
 
         $place->load($relations);
@@ -191,7 +208,7 @@ class PlaceController extends Controller
         $this->authorize('create', Place::class);
 
         $data = $request->validated();
-        $images = $data['images'] ?? [];
+        $images = array_slice($data['images'] ?? [], 0, Place::MAX_SUBMISSION_PHOTOS);
         unset($data['images']);
 
         $slug = $this->generateUniqueSlug($data['name']);
@@ -212,6 +229,8 @@ class PlaceController extends Controller
                 'path' => $path,
                 'is_primary' => $index === 0,
                 'sort_order' => $index,
+                'status' => PlaceImage::STATUS_APPROVED,
+                'source' => PlaceImage::SOURCE_SUBMISSION,
             ]);
         }
 
@@ -235,8 +254,8 @@ class PlaceController extends Controller
             $data['slug'] = $this->generateUniqueSlug($data['name'], $place->id);
         }
 
-        // Non-moderator edits on an approved place require re-verification for data integrity.
-        if (! $request->user()->isModerator() && $place->verification_status === Place::STATUS_APPROVED) {
+        // Non-admin edits on a verified place require re-check for data integrity.
+        if (! $request->user()->isAdmin() && $place->verification_status === Place::STATUS_APPROVED) {
             $data['verification_status'] = Place::STATUS_REVERIFICATION;
         }
 
@@ -263,8 +282,20 @@ class PlaceController extends Controller
     {
         $this->authorize('update', $place);
 
+        $existingSubmissionCount = $place->images()
+            ->where('source', PlaceImage::SOURCE_SUBMISSION)
+            ->count();
+        $remainingSlots = max(0, Place::MAX_SUBMISSION_PHOTOS - $existingSubmissionCount);
+
+        if ($remainingSlots === 0) {
+            return $this->errorResponse(
+                'A maximum of 3 photographs is allowed per place or business submission. Use the Community Photo Gallery to submit additional photos.',
+                422
+            );
+        }
+
         $validated = $request->validate([
-            'images' => ['required', 'array', 'min:1', 'max:10'],
+            'images' => ['required', 'array', 'min:1', "max:{$remainingSlots}"],
             'images.*' => ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
             'caption' => ['nullable', 'string', 'max:200'],
         ]);
@@ -282,6 +313,8 @@ class PlaceController extends Controller
                 'caption' => $validated['caption'] ?? null,
                 'is_primary' => ! $hasPrimary && $index === 0,
                 'sort_order' => $nextOrder + $index,
+                'status' => PlaceImage::STATUS_APPROVED,
+                'source' => PlaceImage::SOURCE_SUBMISSION,
             ]);
         }
 

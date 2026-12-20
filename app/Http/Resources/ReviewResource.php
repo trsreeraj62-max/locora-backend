@@ -19,7 +19,7 @@ class ReviewResource extends JsonResource
             'title' => $this->title,
             'comment' => $this->comment,
             'status' => $this->status,
-            'moderation_notes' => $this->when($request->user()?->isModerator(), $this->moderation_notes),
+            'moderation_notes' => $this->when($request->user()?->isAdmin(), $this->moderation_notes),
             'user' => $this->whenLoaded('user', fn () => [
                 'id' => $this->user?->id,
                 'name' => $this->user?->name,

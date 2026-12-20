@@ -17,7 +17,7 @@ class PlacePolicy
             return false;
         }
 
-        return $place->contributor_id === $user->id || $user->isModerator();
+        return $place->contributor_id === $user->id || $user->isAdmin();
     }
 
     public function create(User $user): bool
@@ -27,7 +27,7 @@ class PlacePolicy
 
     public function update(User $user, Place $place): bool
     {
-        return $place->contributor_id === $user->id || $user->isModerator();
+        return $place->contributor_id === $user->id || $user->isAdmin();
     }
 
     public function delete(User $user, Place $place): bool

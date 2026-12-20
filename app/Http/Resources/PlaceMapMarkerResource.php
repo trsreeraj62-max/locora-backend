@@ -10,7 +10,10 @@ class PlaceMapMarkerResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        $primaryImage = $this->whenLoaded('images', fn () => $this->images->first());
+        $imageCollection = $this->relationLoaded('approvedImages')
+            ? $this->approvedImages
+            : ($this->relationLoaded('images') ? $this->images : null);
+        $primaryImage = $imageCollection?->first();
         $imageService = app(ImageUploadService::class);
 
         return [
@@ -24,6 +27,7 @@ class PlaceMapMarkerResource extends JsonResource
             'distance_km' => isset($this->distance_km) ? round((float) $this->distance_km, 2) : null,
             'avg_rating' => (float) $this->avg_rating,
             'verification_status' => $this->verification_status,
+            'verification_label' => $this->verification_label,
             'category' => $this->whenLoaded('category', fn () => [
                 'id' => $this->category?->id,
                 'name' => $this->category?->name,

@@ -30,7 +30,10 @@ class EventResource extends JsonResource
             'image_url' => $imageService->url($this->image_path),
             'timeline_status' => $this->timeline_status,
             'verification_status' => $this->verification_status,
+            'verification_label' => $this->verification_label,
             'rejection_reason' => $this->rejection_reason,
+            'correction_notes' => $this->correction_notes,
+            'contributor_response' => $this->contributor_response,
             'verified_at' => $this->verified_at?->toISOString(),
             'is_recommended' => (bool) $this->is_recommended,
             'place' => $this->whenLoaded('place', fn () => $this->place ? [

@@ -18,6 +18,7 @@ class Event extends Model
     public const STATUS_APPROVED = 'approved';
     public const STATUS_REJECTED = 'rejected';
     public const STATUS_REVERIFICATION = 'requires_reverification';
+    public const STATUS_OUTDATED = 'outdated';
 
     protected $fillable = [
         'contributor_id',
@@ -39,6 +40,8 @@ class Event extends Model
         'image_path',
         'verification_status',
         'rejection_reason',
+        'correction_notes',
+        'contributor_response',
         'verified_by',
         'verified_at',
         'is_recommended',
@@ -95,6 +98,17 @@ class Event extends Model
     public function scopeApproved(Builder $query): Builder
     {
         return $query->where('verification_status', self::STATUS_APPROVED);
+    }
+
+    public function getVerificationLabelAttribute(): string
+    {
+        return match ($this->verification_status) {
+            self::STATUS_APPROVED => 'Verified',
+            self::STATUS_REVERIFICATION => 'Needs Re-check',
+            self::STATUS_OUTDATED => 'Outdated',
+            self::STATUS_REJECTED => 'Rejected',
+            default => 'Pending',
+        };
     }
 
     public function getTimelineStatusAttribute(): string

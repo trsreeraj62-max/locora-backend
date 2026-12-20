@@ -23,10 +23,10 @@ class KeralaSampleDataSeeder extends Seeder
         }
 
         $contributor = User::where('email', 'contributor@locora.test')->first();
-        $moderator = User::where('email', 'moderator@locora.test')->first();
+        $admin = User::where('email', 'admin@locora.test')->first();
         $visitor = User::where('email', 'visitor@locora.test')->first();
 
-        if (! $contributor || ! $moderator || ! $visitor) {
+        if (! $contributor || ! $admin || ! $visitor) {
             return;
         }
 
@@ -137,7 +137,7 @@ class KeralaSampleDataSeeder extends Seeder
                 'opening_hours' => '06:00 AM - 06:00 PM',
                 'facilities' => ['Roadside Pullout', 'Tea Stall Nearby'],
                 'best_time_to_visit' => 'August to February',
-                'description' => 'A newly submitted scenic hairpin bend overlooking dense mist-covered valleys. Awaiting moderator verification of safe parking access.',
+                'description' => 'A newly submitted scenic hairpin bend overlooking dense mist-covered valleys. Awaiting administrator verification of safe parking access.',
                 'verification_status' => Place::STATUS_PENDING,
                 'verified_days_ago' => null,
                 'is_featured' => false,
@@ -289,7 +289,7 @@ class KeralaSampleDataSeeder extends Seeder
                     'contact_email' => $item['contact_email'] ?? null,
                     'price_range' => $item['price_range'] ?? null,
                     'verification_status' => $item['verification_status'],
-                    'verified_by' => $verifiedAt ? $moderator->id : null,
+                    'verified_by' => $verifiedAt ? $admin->id : null,
                     'verified_at' => $verifiedAt,
                     'is_featured' => $item['is_featured'],
                 ]
@@ -299,10 +299,11 @@ class KeralaSampleDataSeeder extends Seeder
                 VerificationRecord::create([
                     'verifiable_type' => Place::class,
                     'verifiable_id' => $place->id,
-                    'moderator_id' => $moderator->id,
+                    'admin_id' => $admin->id,
+                    'action' => $item['verification_status'],
                     'previous_status' => Place::STATUS_PENDING,
                     'new_status' => $item['verification_status'],
-                    'notes' => 'Seeded initial moderation record for local development.',
+                    'notes' => 'Seeded initial administrator verification record for local development.',
                 ]);
             }
 
@@ -447,7 +448,7 @@ class KeralaSampleDataSeeder extends Seeder
                 'start_time' => '17:00:00',
                 'end_time' => '19:30:00',
                 'entry_fee' => 0,
-                'description' => 'Open acoustic evening near the sandbar. Submitted by local contributor, awaiting moderator verification.',
+                'description' => 'Open acoustic evening near the sandbar. Submitted by local contributor, awaiting administrator verification.',
                 'verification_status' => Event::STATUS_PENDING,
                 'is_recommended' => false,
             ],
@@ -473,7 +474,7 @@ class KeralaSampleDataSeeder extends Seeder
                     'entry_fee' => $ev['entry_fee'],
                     'contact_phone' => $ev['contact_phone'] ?? null,
                     'verification_status' => $ev['verification_status'],
-                    'verified_by' => $ev['verification_status'] === Event::STATUS_APPROVED ? $moderator->id : null,
+                    'verified_by' => $ev['verification_status'] === Event::STATUS_APPROVED ? $admin->id : null,
                     'verified_at' => $ev['verification_status'] === Event::STATUS_APPROVED ? Carbon::now()->subDays(3) : null,
                     'is_recommended' => $ev['is_recommended'],
                 ]

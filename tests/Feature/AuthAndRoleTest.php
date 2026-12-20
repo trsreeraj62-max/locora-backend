@@ -19,14 +19,18 @@ class AuthAndRoleTest extends TestCase
         $this->seed(RoleSeeder::class);
     }
 
-    public function test_health_endpoint_works(): void
+    public function test_health_endpoint_reports_three_roles_only(): void
     {
         $this->getJson('/api/health')
             ->assertOk()
             ->assertJson([
                 'success' => true,
                 'message' => 'LOCORA API is working!',
+                'roles' => ['visitor', 'contributor', 'admin'],
             ]);
+
+        $this->assertEquals(3, Role::count());
+        $this->assertFalse(Role::where('slug', 'moderator')->exists());
     }
 
     public function test_user_can_register_login_access_me_and_logout(): void
@@ -58,7 +62,6 @@ class AuthAndRoleTest extends TestCase
             ->assertOk()
             ->assertJsonPath('success', true);
 
-        // Clear cached auth guard between requests in the same test lifecycle.
         $this->app['auth']->forgetGuards();
 
         $this->withToken($token)
@@ -66,21 +69,32 @@ class AuthAndRoleTest extends TestCase
             ->assertUnauthorized();
     }
 
-    public function test_public_registration_rejects_admin_or_moderator_role(): void
+    public function test_public_registration_rejects_admin_and_moderator_roles(): void
     {
         $this->postJson('/api/auth/register', [
-            'name' => 'Bad Actor',
-            'email' => 'hacker@example.com',
+            'name' => 'Bad Actor Admin',
+            'email' => 'hacker1@example.com',
             'password' => 'Secret1234',
             'password_confirmation' => 'Secret1234',
             'role' => 'admin',
         ])->assertStatus(422)
             ->assertJsonValidationErrors(['role']);
+
+        $this->postJson('/api/auth/register', [
+            'name' => 'Bad Actor Mod',
+            'email' => 'hacker2@example.com',
+            'password' => 'Secret1234',
+            'password_confirmation' => 'Secret1234',
+            'role' => 'moderator',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['role']);
     }
 
-    public function test_visitor_cannot_access_contributor_moderator_or_admin_endpoints(): void
+    public function test_visitor_and_contributor_cannot_access_admin_endpoints_and_moderator_routes_removed(): void
     {
         $visitorRole = Role::where('slug', Role::VISITOR)->firstOrFail();
+        $contributorRole = Role::where('slug', Role::CONTRIBUTOR)->firstOrFail();
+
         $visitor = User::create([
             'role_id' => $visitorRole->id,
             'name' => 'Visitor User',
@@ -89,12 +103,59 @@ class AuthAndRoleTest extends TestCase
             'status' => 'active',
         ]);
 
-        $token = $visitor->createToken('test')->plainTextToken;
+        $contributor = User::create([
+            'role_id' => $contributorRole->id,
+            'name' => 'Contributor User',
+            'email' => 'c@example.com',
+            'password' => Hash::make('Secret1234'),
+            'status' => 'active',
+        ]);
 
-        $this->withToken($token)->getJson('/api/contributions')->assertForbidden();
-        $this->withToken($token)->getJson('/api/moderator/submissions')->assertForbidden();
-        $this->withToken($token)->getJson('/api/admin/dashboard')->assertForbidden();
-        $this->withToken($token)->getJson('/api/users')->assertForbidden();
+        $vToken = $visitor->createToken('test')->plainTextToken;
+        $this->withToken($vToken)->getJson('/api/contributions')->assertForbidden();
+        $this->withToken($vToken)->getJson('/api/admin/submissions')->assertForbidden();
+        $this->withToken($vToken)->getJson('/api/admin/dashboard')->assertForbidden();
+        $this->withToken($vToken)->getJson('/api/admin/location-reports')->assertForbidden();
+        $this->withToken($vToken)->getJson('/api/admin/gallery')->assertForbidden();
+        $this->withToken($vToken)->getJson('/api/users')->assertForbidden();
+
+        // Deprecated moderator endpoints must no longer exist
+        $this->withToken($vToken)->getJson('/api/moderator/submissions')->assertNotFound();
+
+        $this->app['auth']->forgetGuards();
+        $cToken = $contributor->createToken('test')->plainTextToken;
+        $this->withToken($cToken)->getJson('/api/admin/submissions')->assertForbidden();
+        $this->withToken($cToken)->getJson('/api/admin/dashboard')->assertForbidden();
+        $this->withToken($cToken)->getJson('/api/admin/location-reports')->assertForbidden();
+        $this->withToken($cToken)->getJson('/api/admin/gallery')->assertForbidden();
+    }
+
+    public function test_admin_cannot_assign_deprecated_moderator_role(): void
+    {
+        $adminRole = Role::where('slug', Role::ADMIN)->firstOrFail();
+        $visitorRole = Role::where('slug', Role::VISITOR)->firstOrFail();
+
+        $admin = User::create([
+            'role_id' => $adminRole->id,
+            'name' => 'Admin User',
+            'email' => 'admin-role@example.com',
+            'password' => Hash::make('Secret1234'),
+            'status' => 'active',
+        ]);
+
+        $visitor = User::create([
+            'role_id' => $visitorRole->id,
+            'name' => 'Target User',
+            'email' => 'target@example.com',
+            'password' => Hash::make('Secret1234'),
+            'status' => 'active',
+        ]);
+
+        $aToken = $admin->createToken('a')->plainTextToken;
+        $this->withToken($aToken)
+            ->patchJson("/api/admin/users/{$visitor->id}/role", ['role' => 'moderator'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['role']);
     }
 
     public function test_suspended_user_cannot_log_in(): void

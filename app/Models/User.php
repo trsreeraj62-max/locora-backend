@@ -89,7 +89,12 @@ class User extends Authenticatable
 
     public function verificationRecords(): HasMany
     {
-        return $this->hasMany(VerificationRecord::class, 'moderator_id');
+        return $this->hasMany(VerificationRecord::class, 'admin_id');
+    }
+
+    public function galleryPhotos(): HasMany
+    {
+        return $this->hasMany(PlaceImage::class, 'uploaded_by');
     }
 
     public function hasRole(string ...$roles): bool
@@ -104,13 +109,8 @@ class User extends Authenticatable
         return $this->hasRole(Role::ADMIN);
     }
 
-    public function isModerator(): bool
-    {
-        return $this->hasRole(Role::MODERATOR, Role::ADMIN);
-    }
-
     public function isContributor(): bool
     {
-        return $this->hasRole(Role::CONTRIBUTOR, Role::MODERATOR, Role::ADMIN);
+        return $this->hasRole(Role::CONTRIBUTOR, Role::ADMIN);
     }
 }

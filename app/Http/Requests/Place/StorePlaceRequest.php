@@ -33,7 +33,7 @@ class StorePlaceRequest extends FormRequest
             'contact_email' => ['nullable', 'email', 'max:150'],
             'website' => ['nullable', 'url', 'max:255'],
             'price_range' => ['nullable', 'string', 'max:50'],
-            'images' => ['nullable', 'array', 'max:10'],
+            'images' => ['nullable', 'array', 'max:3'],
             'images.*' => ['file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
         ];
     }

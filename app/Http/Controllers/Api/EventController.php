@@ -24,9 +24,9 @@ class EventController extends Controller
         $user = $request->user('sanctum');
         $query = Event::with(['category', 'place', 'contributor']);
 
-        if ($user?->isModerator() && $request->has('verification_status')) {
+        if ($user?->isAdmin() && $request->has('verification_status')) {
             $query->where('verification_status', $request->query('verification_status'));
-        } elseif (! $user?->isModerator() || $request->boolean('verified_only', true)) {
+        } elseif (! $user?->isAdmin() || $request->boolean('verified_only', true)) {
             $query->where('verification_status', Event::STATUS_APPROVED);
         }
 
@@ -82,14 +82,14 @@ class EventController extends Controller
         $user = $request->user('sanctum');
 
         if ($event->verification_status !== Event::STATUS_APPROVED) {
-            if (! $user || ($event->contributor_id !== $user->id && ! $user->isModerator())) {
+            if (! $user || ($event->contributor_id !== $user->id && ! $user->isAdmin())) {
                 return $this->errorResponse('This event is not publicly available.', 404);
             }
         }
 
         $relations = ['category', 'place', 'contributor'];
-        if ($user && ($event->contributor_id === $user->id || $user->isModerator())) {
-            $relations[] = 'verificationRecords.moderator';
+        if ($user && ($event->contributor_id === $user->id || $user->isAdmin())) {
+            $relations[] = 'verificationRecords.admin';
         }
 
         $event->load($relations);
@@ -135,7 +135,7 @@ class EventController extends Controller
 
         $data = $request->validated();
 
-        if (! $request->user()->isModerator()) {
+        if (! $request->user()->isAdmin()) {
             unset($data['is_recommended']);
         }
 
@@ -152,7 +152,7 @@ class EventController extends Controller
             $data['slug'] = $this->generateUniqueSlug($data['title'], $event->id);
         }
 
-        if (! $request->user()->isModerator() && $event->verification_status === Event::STATUS_APPROVED) {
+        if (! $request->user()->isAdmin() && $event->verification_status === Event::STATUS_APPROVED) {
             $data['verification_status'] = Event::STATUS_REVERIFICATION;
         }
 

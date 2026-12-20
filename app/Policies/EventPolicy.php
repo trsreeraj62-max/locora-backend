@@ -17,7 +17,7 @@ class EventPolicy
             return false;
         }
 
-        return $event->contributor_id === $user->id || $user->isModerator();
+        return $event->contributor_id === $user->id || $user->isAdmin();
     }
 
     public function create(User $user): bool
@@ -27,7 +27,7 @@ class EventPolicy
 
     public function update(User $user, Event $event): bool
     {
-        return $event->contributor_id === $user->id || $user->isModerator();
+        return $event->contributor_id === $user->id || $user->isAdmin();
     }
 
     public function delete(User $user, Event $event): bool

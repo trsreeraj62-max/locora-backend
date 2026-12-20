@@ -13,22 +13,17 @@ class RoleSeeder extends Seeder
             [
                 'name' => 'Visitor',
                 'slug' => Role::VISITOR,
-                'description' => 'Browse verified places, events, confirm visits, write reviews, save places, and plan trips.',
+                'description' => 'Browse verified places, events, community gallery, nearby services, save places, write reviews, confirm visits, and plan trips.',
             ],
             [
                 'name' => 'Local Contributor',
                 'slug' => Role::CONTRIBUTOR,
-                'description' => 'Submit and manage own hidden places, businesses, events, photos, and verification evidence.',
-            ],
-            [
-                'name' => 'Moderator',
-                'slug' => Role::MODERATOR,
-                'description' => 'Review pending submissions, verify/reject/re-verify destinations, events, and moderate reviews.',
+                'description' => 'Submit places, businesses, events (up to 3 photos per submission), gallery photos, respond to admin correction requests, and report incorrect locations.',
             ],
             [
                 'name' => 'Administrator',
                 'slug' => Role::ADMIN,
-                'description' => 'Full platform administration including users, roles, categories, reports, and dashboard statistics.',
+                'description' => 'Full platform authority including submission verification, re-verification, content/location report moderation, gallery approval, user management, analytics, and settings.',
             ],
         ];
 

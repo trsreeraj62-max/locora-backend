@@ -25,6 +25,7 @@ class ContributionController extends Controller
             'places_approved' => Place::where('contributor_id', $user->id)->where('verification_status', Place::STATUS_APPROVED)->count(),
             'places_rejected' => Place::where('contributor_id', $user->id)->where('verification_status', Place::STATUS_REJECTED)->count(),
             'places_reverification' => Place::where('contributor_id', $user->id)->where('verification_status', Place::STATUS_REVERIFICATION)->count(),
+            'places_outdated' => Place::where('contributor_id', $user->id)->where('verification_status', Place::STATUS_OUTDATED)->count(),
             'events_total' => Event::where('contributor_id', $user->id)->count(),
             'events_pending' => Event::where('contributor_id', $user->id)->where('verification_status', Event::STATUS_PENDING)->count(),
         ];
@@ -87,11 +88,11 @@ class ContributionController extends Controller
 
     public function show(Request $request, Place $place): JsonResponse
     {
-        if ($place->contributor_id !== $request->user()->id && ! $request->user()->isModerator()) {
+        if ($place->contributor_id !== $request->user()->id && ! $request->user()->isAdmin()) {
             return $this->errorResponse('You do not have permission to view this submission.', 403);
         }
 
-        $place->load(['category', 'images', 'evidence.submitter', 'verificationRecords.moderator']);
+        $place->load(['category', 'images', 'evidence.submitter', 'verificationRecords.admin']);
 
         return $this->successResponse(
             new PlaceResource($place),
@@ -102,5 +103,31 @@ class ContributionController extends Controller
     public function update(UpdatePlaceRequest $request, Place $place): JsonResponse
     {
         return app(PlaceController::class)->update($request, $place);
+    }
+
+    /**
+     * Allow a contributor to respond to an Administrator correction request.
+     */
+    public function respondToCorrection(Request $request, Place $place): JsonResponse
+    {
+        if ($place->contributor_id !== $request->user()->id && ! $request->user()->isAdmin()) {
+            return $this->errorResponse('You do not have permission to respond to this submission.', 403);
+        }
+
+        $validated = $request->validate([
+            'response' => ['required', 'string', 'min:5', 'max:2000'],
+        ]);
+
+        $place->update([
+            'contributor_response' => $validated['response'],
+            'verification_status' => Place::STATUS_PENDING,
+        ]);
+
+        $place->load(['category', 'images', 'evidence.submitter', 'verificationRecords.admin']);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            'Your response has been sent for administrator review.'
+        );
     }
 }

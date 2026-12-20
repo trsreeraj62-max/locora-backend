@@ -11,14 +11,15 @@ class VerificationRecordResource extends JsonResource
     {
         return [
             'id' => $this->id,
+            'action' => $this->action ?? $this->new_status,
             'previous_status' => $this->previous_status,
             'new_status' => $this->new_status,
             'reason' => $this->reason,
             'notes' => $this->notes,
-            'moderator' => $this->whenLoaded('moderator', fn () => [
-                'id' => $this->moderator?->id,
-                'name' => $this->moderator?->name,
-            ]),
+            'admin' => $this->whenLoaded('admin', fn () => $this->admin ? [
+                'id' => $this->admin->id,
+                'name' => $this->admin->name,
+            ] : null),
             'created_at' => $this->created_at?->toISOString(),
         ];
     }
