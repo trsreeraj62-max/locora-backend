@@ -368,4 +368,72 @@ class NewFeaturesTest extends TestCase
             ->assertJsonPath('data.contribution_type', 'business')
             ->assertJsonPath('data.place_id', $this->place->id);
     }
+
+    public function test_trip_route_osrm_proxy_and_area_spelling_normalization(): void
+    {
+        // Area spelling Payyannur == Payyanur
+        $cat = Category::where('slug', 'hospitals')->firstOrFail();
+        Place::create([
+            'contributor_id' => $this->admin->id,
+            'category_id' => $cat->id,
+            'listing_type' => Place::TYPE_BUSINESS,
+            'name' => 'Payyanur Test Clinic',
+            'slug' => 'payyanur-test-clinic',
+            'short_description' => 'Sample medical clinic.',
+            'description' => 'Sample medical clinic.',
+            'district' => 'Kannur',
+            'area' => 'payyanur',
+            'locality' => 'Payyanur',
+            'address' => 'Main Road, Payyanur',
+            'latitude' => 12.1045,
+            'longitude' => 75.2060,
+            'verification_status' => Place::STATUS_APPROVED,
+            'data_source' => 'external_osm',
+            'external_source' => 'openstreetmap_nominatim',
+            'external_id' => 'node-test-999',
+        ]);
+
+        $this->getJson('/api/places?area=payyannur')
+            ->assertOk()
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.area', 'payyanur');
+
+        $this->getJson('/api/places?q=Payyannur')
+            ->assertOk()
+            ->assertJsonCount(1, 'data');
+
+        // OSRM route proxy (5km + 8km + 4km = 17km)
+        Http::fake([
+            'https://router.project-osrm.org/route/v1/driving/*' => Http::response([
+                'code' => 'Ok',
+                'routes' => [[
+                    'distance' => 17000,
+                    'duration' => 1800,
+                    'legs' => [
+                        ['distance' => 5000, 'duration' => 600],
+                        ['distance' => 8000, 'duration' => 780],
+                        ['distance' => 4000, 'duration' => 420],
+                    ],
+                    'geometry' => [
+                        'coordinates' => [[75.37, 11.87], [75.30, 11.95], [75.20, 12.10], [75.35, 12.27]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $this->postJson('/api/location/trip-route', [
+            'waypoints' => [
+                ['lat' => 11.87, 'lng' => 75.37],
+                ['lat' => 11.95, 'lng' => 75.30],
+                ['lat' => 12.10, 'lng' => 75.20],
+                ['lat' => 12.27, 'lng' => 75.35],
+            ],
+        ])
+            ->assertOk()
+            ->assertJsonPath('data.distance_type', 'road')
+            ->assertJsonPath('data.total_distance_km', 17)
+            ->assertJsonPath('data.segments.0.distance_km', 5)
+            ->assertJsonPath('data.segments.1.distance_km', 8)
+            ->assertJsonPath('data.segments.2.distance_km', 4);
+    }
 }

@@ -46,11 +46,34 @@ class PlaceController extends Controller
         }
 
         if ($search = $request->query('q')) {
-            $query->where(function ($q) use ($search) {
+            $normalized = str_ireplace('payyannur', 'payyanur', trim($search));
+            $alt = str_ireplace('payyanur', 'payyannur', $normalized);
+            $query->where(function ($q) use ($search, $normalized, $alt) {
                 $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('description', 'like', "%{$search}%")
-                    ->orWhere('district', 'like', "%{$search}%")
-                    ->orWhere('address', 'like', "%{$search}%");
+                    ->orWhere('name', 'like', "%{$normalized}%")
+                    ->orWhere('name', 'like', "%{$alt}%")
+                    ->orWhere('description', 'like', "%{$normalized}%")
+                    ->orWhere('short_description', 'like', "%{$normalized}%")
+                    ->orWhere('district', 'like', "%{$normalized}%")
+                    ->orWhere('locality', 'like', "%{$normalized}%")
+                    ->orWhere('locality', 'like', "%{$alt}%")
+                    ->orWhere('area', 'like', "%{$normalized}%")
+                    ->orWhere('address', 'like', "%{$normalized}%");
+            });
+        }
+
+        if ($area = $request->query('area')) {
+            $areaSlug = strtolower(str_ireplace('payyannur', 'payyanur', trim($area)));
+            if (in_array($areaSlug, ['kannur', 'payyanur', 'cherupuzha'], true)) {
+                $query->where('area', $areaSlug);
+            }
+        }
+
+        if ($locality = $request->query('locality')) {
+            $locNorm = str_ireplace('payyannur', 'payyanur', trim($locality));
+            $query->where(function ($q) use ($locality, $locNorm) {
+                $q->where('locality', 'like', "%{$locality}%")
+                    ->orWhere('locality', 'like', "%{$locNorm}%");
             });
         }
 
@@ -60,6 +83,13 @@ class PlaceController extends Controller
 
         if ($categorySlug = $request->query('category')) {
             $query->whereHas('category', fn ($q) => $q->where('slug', $categorySlug));
+        }
+
+        if ($area = $request->query('area')) {
+            $areaSlug = strtolower(str_ireplace('payyannur', 'payyanur', trim($area)));
+            if (in_array($areaSlug, ['kannur', 'payyanur', 'cherupuzha'], true)) {
+                $query->where('area', $areaSlug);
+            }
         }
 
         if ($district = $request->query('district')) {
@@ -100,7 +130,7 @@ class PlaceController extends Controller
             default => $query->orderByDesc('avg_rating')->orderByDesc('reviews_count'),
         };
 
-        $perPage = min(50, max(1, (int) $request->query('per_page', 12)));
+        $perPage = min(200, max(1, (int) $request->query('per_page', 12)));
         $places = $query->paginate($perPage);
 
         if ($hasCoords) {
@@ -136,6 +166,13 @@ class PlaceController extends Controller
 
         if ($categoryId = $request->query('category_id')) {
             $query->where('category_id', $categoryId);
+        }
+
+        if ($area = $request->query('area')) {
+            $areaSlug = strtolower(str_ireplace('payyannur', 'payyanur', trim($area)));
+            if (in_array($areaSlug, ['kannur', 'payyanur', 'cherupuzha'], true)) {
+                $query->where('area', $areaSlug);
+            }
         }
 
         if ($district = $request->query('district')) {
@@ -213,6 +250,23 @@ class PlaceController extends Controller
 
         $slug = $this->generateUniqueSlug($data['name']);
 
+        $feeType = $data['entry_fee_type'] ?? 'unknown';
+        if ($feeType === 'free') {
+            $data['entry_fee'] = 0;
+        } elseif ($feeType === 'unknown') {
+            $data['entry_fee'] = null;
+        }
+        $data['entry_fee_type'] = $feeType;
+
+        if (($data['hours_status'] ?? 'unknown') !== 'known') {
+            $data['hours_status'] = 'unknown';
+            $data['weekly_hours'] = null;
+        }
+
+        if (empty($data['description']) && ! empty($data['short_description'])) {
+            $data['description'] = $data['short_description'];
+        }
+
         $place = Place::create([
             ...$data,
             'contributor_id' => $request->user()->id,
@@ -249,6 +303,19 @@ class PlaceController extends Controller
         $this->authorize('update', $place);
 
         $data = $request->validated();
+
+        if (array_key_exists('entry_fee_type', $data)) {
+            if ($data['entry_fee_type'] === 'free') {
+                $data['entry_fee'] = 0;
+            } elseif ($data['entry_fee_type'] === 'unknown') {
+                $data['entry_fee'] = null;
+            }
+        }
+
+        if (array_key_exists('hours_status', $data) && $data['hours_status'] !== 'known') {
+            $data['hours_status'] = 'unknown';
+            $data['weekly_hours'] = null;
+        }
 
         if (isset($data['name']) && $data['name'] !== $place->name) {
             $data['slug'] = $this->generateUniqueSlug($data['name'], $place->id);

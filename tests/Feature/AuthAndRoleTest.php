@@ -41,7 +41,8 @@ class AuthAndRoleTest extends TestCase
             'password' => 'Secret1234',
             'password_confirmation' => 'Secret1234',
             'role' => 'contributor',
-            'district' => 'Idukki',
+            'declaration_accepted' => true,
+            'district' => 'Kannur',
         ]);
 
         $registerResponse->assertCreated()
@@ -49,6 +50,12 @@ class AuthAndRoleTest extends TestCase
             ->assertJsonPath('data.user.email', 'explorer@example.com')
             ->assertJsonPath('data.user.role.slug', 'contributor')
             ->assertJsonPath('data.token_type', 'Bearer');
+
+        $this->assertDatabaseHas('declaration_acceptances', [
+            'user_id' => $registerResponse->json('data.user.id'),
+            'role_at_acceptance' => 'contributor',
+            'accepted' => true,
+        ]);
 
         $token = $registerResponse->json('data.token');
 
@@ -76,6 +83,7 @@ class AuthAndRoleTest extends TestCase
             'email' => 'hacker1@example.com',
             'password' => 'Secret1234',
             'password_confirmation' => 'Secret1234',
+            'declaration_accepted' => true,
             'role' => 'admin',
         ])->assertStatus(422)
             ->assertJsonValidationErrors(['role']);
@@ -85,9 +93,28 @@ class AuthAndRoleTest extends TestCase
             'email' => 'hacker2@example.com',
             'password' => 'Secret1234',
             'password_confirmation' => 'Secret1234',
+            'declaration_accepted' => true,
             'role' => 'moderator',
         ])->assertStatus(422)
             ->assertJsonValidationErrors(['role']);
+
+        $this->postJson('/api/auth/register', [
+            'name' => 'No Consent',
+            'email' => 'noconsent@example.com',
+            'password' => 'Secret1234',
+            'password_confirmation' => 'Secret1234',
+            'role' => 'visitor',
+            'declaration_accepted' => false,
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['declaration_accepted']);
+    }
+
+    public function test_declaration_endpoint_returns_title_and_points(): void
+    {
+        $this->getJson('/api/declaration')
+            ->assertOk()
+            ->assertJsonPath('data.title', 'LOCORA – User Safety, Responsibility and Participation Declaration')
+            ->assertJsonStructure(['data' => ['version', 'title', 'checkbox_label', 'points']]);
     }
 
     public function test_visitor_and_contributor_cannot_access_admin_endpoints_and_moderator_routes_removed(): void

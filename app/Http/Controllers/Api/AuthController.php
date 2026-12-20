@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Resources\UserResource;
+use App\Models\DeclarationAcceptance;
 use App\Models\Role;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
@@ -32,6 +33,15 @@ class AuthController extends Controller
         ]);
 
         $user->load('role');
+
+        // Securely record declaration acceptance using server-derived user ID & role.
+        DeclarationAcceptance::create([
+            'user_id' => $user->id,
+            'declaration_version' => $request->validated('declaration_version') ?: DeclarationAcceptance::CURRENT_VERSION,
+            'accepted' => true,
+            'accepted_at' => now(),
+            'role_at_acceptance' => $role->slug,
+        ]);
 
         $tokenName = $request->validated('device_name') ?: 'locora-web';
         $token = $user->createToken($tokenName)->plainTextToken;
@@ -78,6 +88,16 @@ class AuthController extends Controller
             new UserResource($user),
             'Authenticated user retrieved successfully.'
         );
+    }
+
+    public function declaration(): JsonResponse
+    {
+        return $this->successResponse([
+            'version' => DeclarationAcceptance::CURRENT_VERSION,
+            'title' => DeclarationAcceptance::TITLE,
+            'checkbox_label' => DeclarationAcceptance::CHECKBOX_LABEL,
+            'points' => DeclarationAcceptance::declarationPoints(),
+        ], 'Declaration retrieved successfully.');
     }
 
     public function logout(Request $request): JsonResponse

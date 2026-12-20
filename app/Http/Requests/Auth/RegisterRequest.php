@@ -25,6 +25,8 @@ class RegisterRequest extends FormRequest
             'bio' => ['nullable', 'string', 'max:1000'],
             // Only visitor or contributor roles can be self-selected during public registration.
             'role' => ['nullable', 'string', Rule::in([Role::VISITOR, Role::CONTRIBUTOR])],
+            'declaration_accepted' => ['required', 'accepted'],
+            'declaration_version' => ['nullable', 'string', 'max:32'],
             'device_name' => ['nullable', 'string', 'max:80'],
         ];
     }

@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\OpeningHoursService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -9,27 +10,50 @@ class PlaceResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
+        $hoursService = app(OpeningHoursService::class);
+        $openStatus = $hoursService->computeStatus($this->hours_status, $this->weekly_hours);
+
         return [
             'id' => $this->id,
             'listing_type' => $this->listing_type,
             'name' => $this->name,
             'slug' => $this->slug,
+            'short_description' => $this->short_description,
             'description' => $this->description,
             'district' => $this->district,
+            'area' => $this->area,
+            'locality' => $this->locality,
             'address' => $this->address,
+            'postal_code' => $this->postal_code,
             'latitude' => (float) $this->latitude,
             'longitude' => (float) $this->longitude,
             'distance_km' => isset($this->distance_km) ? round((float) $this->distance_km, 2) : null,
-            'entry_fee' => $this->entry_fee !== null ? (float) $this->entry_fee : 0.0,
+            'entry_fee_type' => $this->entry_fee_type ?? 'unknown',
+            'entry_fee' => $this->entry_fee !== null ? (float) $this->entry_fee : null,
             'opening_hours' => $this->opening_hours,
+            'hours_status' => $this->hours_status ?? 'unknown',
+            'weekly_hours' => $this->weekly_hours,
+            'open_status' => $openStatus,
             'facilities' => $this->facilities ?? [],
+            'suitable_activities' => $this->suitable_activities ?? [],
+            'visitor_instructions' => $this->visitor_instructions,
+            'additional_info' => $this->additional_info,
+            'category_details' => $this->category_details ?? [],
             'best_time_to_visit' => $this->best_time_to_visit,
+            'visit_duration' => $this->visit_duration,
+            'accessibility' => $this->accessibility,
+            'parking_info' => $this->parking_info,
             'contact_phone' => $this->contact_phone,
             'contact_email' => $this->contact_email,
             'website' => $this->website,
             'price_range' => $this->price_range,
             'verification_status' => $this->verification_status,
             'verification_label' => $this->verification_label,
+            'data_source' => $this->external_source
+                ? $this->data_source
+                : ($this->verification_status === 'approved' ? 'admin_verified' : 'contributor_submitted'),
+            'external_source' => $this->external_source,
+            'external_id' => $this->external_id,
             'freshness_status' => $this->evaluateFreshnessStatus(),
             'rejection_reason' => $this->rejection_reason,
             'correction_notes' => $this->correction_notes,

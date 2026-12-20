@@ -97,4 +97,126 @@ class LocationController extends Controller
 
         return $this->successResponse($payload, 'Location resolved successfully.');
     }
+
+    /**
+     * Search places/localities for interactive map pin placement (Nominatim proxy).
+     */
+    public function search(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'q' => ['required', 'string', 'min:3', 'max:120'],
+        ]);
+
+        $query = trim($validated['q']);
+        $cacheKey = 'nominatim_search:' . md5(strtolower($query));
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $this->successResponse($cached, 'Locations found.');
+        }
+
+        try {
+            $response = Http::timeout(10)
+                ->withHeaders([
+                    'User-Agent' => 'LOCORA-Discovery-Platform/2.0 (Educational Local Discovery App)',
+                    'Accept' => 'application/json',
+                ])
+                ->get('https://nominatim.openstreetmap.org/search', [
+                    'format' => 'jsonv2',
+                    'q' => $query,
+                    'limit' => 5,
+                    'countrycodes' => 'in',
+                    'addressdetails' => 1,
+                ]);
+        } catch (\Throwable $e) {
+            return $this->errorResponse('Location search is temporarily unavailable. You can place the pin directly on the map.', 503);
+        }
+
+        if (! $response->successful()) {
+            return $this->errorResponse('Location search is temporarily busy. Please try again shortly.', 503);
+        }
+
+        $items = collect($response->json() ?? [])->map(function ($row) {
+            $addr = is_array($row['address'] ?? null) ? $row['address'] : [];
+            $rawDist = $addr['state_district'] ?? $addr['county'] ?? $addr['city_district'] ?? null;
+            return [
+                'display_name' => $row['display_name'] ?? '',
+                'latitude' => isset($row['lat']) ? (float) $row['lat'] : null,
+                'longitude' => isset($row['lon']) ? (float) $row['lon'] : null,
+                'district' => $rawDist ? trim((string) preg_replace('/\s+District$/i', '', (string) $rawDist)) : null,
+                'locality' => $addr['suburb'] ?? $addr['village'] ?? $addr['town'] ?? $addr['city'] ?? null,
+                'postal_code' => $addr['postcode'] ?? null,
+            ];
+        })->filter(fn ($r) => $r['latitude'] !== null && $r['longitude'] !== null)->values()->all();
+
+        Cache::put($cacheKey, $items, now()->addMinutes(30));
+
+        return $this->successResponse($items, 'Locations found.');
+    }
+
+    /**
+     * Calculate exact road-route segment distances, total road distance, duration,
+     * and polyline geometry using OSRM (no fabricated road distances).
+     */
+    public function tripRoute(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'waypoints' => ['required', 'array', 'min:2', 'max:20'],
+            'waypoints.*.lat' => ['required', 'numeric', 'between:-90,90'],
+            'waypoints.*.lng' => ['required', 'numeric', 'between:-180,180'],
+        ]);
+
+        $waypoints = $validated['waypoints'];
+        $coordString = collect($waypoints)
+            ->map(fn ($wp) => sprintf('%.6f,%.6f', (float) $wp['lng'], (float) $wp['lat']))
+            ->implode(';');
+
+        $cacheKey = 'osrm_route:' . md5($coordString);
+        $cached = Cache::get($cacheKey);
+        if (is_array($cached)) {
+            return $this->successResponse($cached, 'Driving route calculated.');
+        }
+
+        try {
+            $response = Http::timeout(12)
+                ->withHeaders([
+                    'User-Agent' => 'LOCORA-Discovery-Platform/2.0 (Educational Local Discovery App)',
+                ])
+                ->get("https://router.project-osrm.org/route/v1/driving/{$coordString}", [
+                    'overview' => 'full',
+                    'geometries' => 'geojson',
+                    'steps' => 'false',
+                ]);
+        } catch (\Throwable $e) {
+            return $this->errorResponse('Road routing service is temporarily unavailable.', 503);
+        }
+
+        if (! $response->successful() || $response->json('code') !== 'Ok') {
+            return $this->errorResponse('Could not calculate a road route for these points.', 503);
+        }
+
+        $route = $response->json('routes.0');
+        $legs = collect($route['legs'] ?? [])->map(fn ($leg, $idx) => [
+            'index' => $idx,
+            'distance_km' => round(((float) ($leg['distance'] ?? 0)) / 1000, 2),
+            'duration_minutes' => round(((float) ($leg['duration'] ?? 0)) / 60, 1),
+        ])->values()->all();
+
+        $geometry = collect($route['geometry']['coordinates'] ?? [])
+            ->map(fn ($pair) => [(float) $pair[1], (float) $pair[0]])
+            ->values()
+            ->all();
+
+        $payload = [
+            'source' => 'osrm',
+            'distance_type' => 'road',
+            'total_distance_km' => round(((float) ($route['distance'] ?? 0)) / 1000, 2),
+            'total_duration_minutes' => round(((float) ($route['duration'] ?? 0)) / 60, 1),
+            'segments' => $legs,
+            'geometry' => $geometry,
+        ];
+
+        Cache::put($cacheKey, $payload, now()->addMinutes(30));
+
+        return $this->successResponse($payload, 'Driving route calculated.');
+    }
 }

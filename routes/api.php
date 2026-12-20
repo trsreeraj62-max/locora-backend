@@ -26,6 +26,8 @@ use Illuminate\Support\Facades\Route;
 | Public Health Check
 |--------------------------------------------------------------------------
 */
+Route::get('/declaration', [AuthController::class, 'declaration']);
+
 Route::get('/health', function () {
     return response()->json([
         'success' => true,
@@ -78,6 +80,8 @@ Route::middleware('throttle:api')->group(function () {
 Route::middleware('throttle:essential-services')->group(function () {
     Route::get('/essential-services', [EssentialServiceController::class, 'index']);
     Route::get('/location/reverse-geocode', [LocationController::class, 'reverseGeocode']);
+    Route::get('/location/search', [LocationController::class, 'search']);
+    Route::post('/location/trip-route', [LocationController::class, 'tripRoute']);
 });
 
 /*
