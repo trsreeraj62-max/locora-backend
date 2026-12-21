@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 
 class CheckRole
@@ -26,6 +27,15 @@ class CheckRole
         $userRoleSlug = $user->role?->slug;
 
         if (! $userRoleSlug || ! in_array($userRoleSlug, $roles, true)) {
+            Log::warning('auth.permission_denied', [
+                'user_id' => $user->id,
+                'role' => $userRoleSlug,
+                'required_roles' => $roles,
+                'path' => $request->path(),
+                'method' => $request->method(),
+                'ip' => $request->ip(),
+            ]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'You do not have permission to perform this action.',

@@ -80,10 +80,9 @@ Route::middleware('throttle:api')->group(function () {
     Route::get('/gallery', [GalleryController::class, 'index']);
 });
 
-// Nearby Essential Services & Reverse Geocoding (rate-limited & cached)
+// Nearby Essential Services & Manual Location Search/Routing (rate-limited & cached)
 Route::middleware('throttle:essential-services')->group(function () {
     Route::get('/essential-services', [EssentialServiceController::class, 'index']);
-    Route::get('/location/reverse-geocode', [LocationController::class, 'reverseGeocode']);
     Route::get('/location/search', [LocationController::class, 'search']);
     Route::post('/location/trip-route', [LocationController::class, 'tripRoute']);
 });
@@ -223,6 +222,14 @@ Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function ()
             Route::patch('/reviews/{review}', [AdminVerificationController::class, 'moderateReview']);
             Route::post('/events/{event}/approve', [AdminVerificationController::class, 'approveEvent']);
             Route::post('/events/{event}/reject', [AdminVerificationController::class, 'rejectEvent']);
+            Route::post('/events/{event}/request-correction', [AdminVerificationController::class, 'requestEventCorrection']);
+
+            // Accessibility Verification Management
+            Route::patch('/places/{place}/accessibility', [AdminVerificationController::class, 'updatePlaceAccessibility']);
+            Route::patch('/events/{event}/accessibility', [AdminVerificationController::class, 'updateEventAccessibility']);
+
+            // Live Administrator Audit Logs (paginated)
+            Route::get('/audit-logs', [AdminVerificationController::class, 'auditLogs']);
 
             // Content & Photo Reports
             Route::get('/reports', [AdminController::class, 'reports']);

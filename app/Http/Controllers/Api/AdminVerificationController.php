@@ -133,6 +133,16 @@ class AdminVerificationController extends Controller
             'last_checked_at' => now(),
         ]);
 
+        // Approve pending submission photos attached to this place upon verification.
+        $place->images()
+            ->where('source', \App\Models\PlaceImage::SOURCE_SUBMISSION)
+            ->where('status', \App\Models\PlaceImage::STATUS_PENDING)
+            ->update([
+                'status' => \App\Models\PlaceImage::STATUS_APPROVED,
+                'reviewed_by' => $request->user()->id,
+                'reviewed_at' => now(),
+            ]);
+
         VerificationRecord::create([
             'verifiable_type' => Place::class,
             'verifiable_id' => $place->id,
@@ -500,6 +510,174 @@ class AdminVerificationController extends Controller
         return $this->successResponse(
             new EventResource($event),
             'Event rejected successfully.'
+        );
+    }
+
+    public function requestEventCorrection(Request $request, Event $event): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:1000'],
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $previousStatus = $event->verification_status;
+
+        $event->update([
+            'verification_status' => Event::STATUS_PENDING,
+            'correction_notes' => $validated['reason'],
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => Event::class,
+            'verifiable_id' => $event->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'correction_requested',
+            'previous_status' => $previousStatus,
+            'new_status' => Event::STATUS_PENDING,
+            'reason' => $validated['reason'],
+            'notes' => $validated['notes'] ?? 'Administrator requested corrections for this event.',
+        ]);
+
+        $this->notificationService->send(
+            $event->contributor_id,
+            'event_correction_requested',
+            'Event Corrections Requested',
+            "An administrator requested corrections for \"{$event->title}\": {$validated['reason']}",
+            ['event_id' => $event->id, 'reason' => $validated['reason']]
+        );
+
+        $event->load(['category', 'place', 'contributor']);
+
+        return $this->successResponse(
+            new EventResource($event),
+            'Correction request sent for event.'
+        );
+    }
+
+    public function auditLogs(Request $request): JsonResponse
+    {
+        $perPage = min(50, max(1, (int) $request->query('per_page', 15)));
+        $query = VerificationRecord::with('admin')->latest();
+
+        if ($type = $request->query('type')) {
+            $map = [
+                'place' => Place::class,
+                'event' => Event::class,
+                'gallery' => \App\Models\PlaceImage::class,
+            ];
+            if (isset($map[strtolower($type)])) {
+                $query->where('verifiable_type', $map[strtolower($type)]);
+            }
+        }
+
+        if ($action = $request->query('action')) {
+            $query->where('action', $action);
+        }
+
+        $logs = $query->paginate($perPage);
+
+        $items = $logs->getCollection()->map(fn (VerificationRecord $r) => [
+            'id' => $r->id,
+            'action' => $r->action ?? $r->new_status,
+            'action_label' => AdminDashboardController::formatAuditActionLabel($r),
+            'target_type' => class_basename($r->verifiable_type),
+            'target_id' => $r->verifiable_id,
+            'previous_status' => $r->previous_status,
+            'new_status' => $r->new_status,
+            'reason' => $r->reason,
+            'notes' => $r->notes,
+            'admin_name' => $r->admin?->name ?? 'Administrator',
+            'created_at' => $r->created_at?->toISOString(),
+        ])->values()->all();
+
+        return $this->paginatedResponse(
+            $logs,
+            $items,
+            'Administrator audit activity retrieved successfully.'
+        );
+    }
+
+    public function updatePlaceAccessibility(Request $request, Place $place): JsonResponse
+    {
+        $validated = $request->validate([
+            'accessibility_level' => ['sometimes', 'string', Rule::in(['yes', 'partial', 'no', 'not_sure'])],
+            'wheelchair_ramp' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'wheelchair_lift' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_toilet' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_parking' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'step_free_entrance' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_seating' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessibility_notes' => ['nullable', 'string', 'max:1000'],
+            'accessibility_verification_status' => ['required', 'string', Rule::in(['verified', 'unverified', 'needs_recheck'])],
+            'accessibility_verification_notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $prev = $place->accessibility_verification_status ?? 'unverified';
+        $next = $validated['accessibility_verification_status'];
+
+        $place->update([
+            ...$validated,
+            'accessibility_verified_by' => $next === 'verified' ? $request->user()->id : $place->accessibility_verified_by,
+            'accessibility_verified_at' => $next === 'verified' ? now() : null,
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => Place::class,
+            'verifiable_id' => $place->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'accessibility_' . $next,
+            'previous_status' => $prev,
+            'new_status' => $next,
+            'notes' => $validated['accessibility_verification_notes'] ?? "Accessibility marked {$next} by administrator.",
+        ]);
+
+        $place->load(['category', 'images.uploader', 'verifier', 'verificationRecords.admin']);
+
+        return $this->successResponse(
+            new PlaceResource($place),
+            "Accessibility status updated to {$next}."
+        );
+    }
+
+    public function updateEventAccessibility(Request $request, Event $event): JsonResponse
+    {
+        $validated = $request->validate([
+            'accessibility_level' => ['sometimes', 'string', Rule::in(['yes', 'partial', 'no', 'not_sure'])],
+            'wheelchair_ramp' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'wheelchair_lift' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_toilet' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_parking' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'step_free_entrance' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_seating' => ['sometimes', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessibility_notes' => ['nullable', 'string', 'max:1000'],
+            'accessibility_verification_status' => ['required', 'string', Rule::in(['verified', 'unverified', 'needs_recheck'])],
+            'accessibility_verification_notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $prev = $event->accessibility_verification_status ?? 'unverified';
+        $next = $validated['accessibility_verification_status'];
+
+        $event->update([
+            ...$validated,
+            'accessibility_verified_by' => $next === 'verified' ? $request->user()->id : $event->accessibility_verified_by,
+            'accessibility_verified_at' => $next === 'verified' ? now() : null,
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => Event::class,
+            'verifiable_id' => $event->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'accessibility_' . $next,
+            'previous_status' => $prev,
+            'new_status' => $next,
+            'notes' => $validated['accessibility_verification_notes'] ?? "Event accessibility marked {$next} by administrator.",
+        ]);
+
+        $event->load(['category', 'place', 'contributor']);
+
+        return $this->successResponse(
+            new EventResource($event),
+            "Event accessibility status updated to {$next}."
         );
     }
 }

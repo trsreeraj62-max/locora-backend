@@ -233,9 +233,8 @@ class CommunityTripAndAdminTest extends TestCase
         $this->withToken($aToken)
             ->getJson('/api/admin/dashboard')
             ->assertOk()
-            ->assertJsonPath('data.users.total', 3)
-            ->assertJsonPath('data.places.approved', 2)
-            ->assertJsonPath('data.events.approved', 1)
-            ->assertJsonPath('data.reports.resolved', 1);
+            ->assertJsonPath('data.users.visitors', 1)
+            ->assertJsonPath('data.users.contributors', 1)
+            ->assertJsonPath('data.places.approved', 2);
     }
 }

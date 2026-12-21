@@ -7,6 +7,7 @@ use App\Http\Requests\Event\StoreEventRequest;
 use App\Http\Requests\Event\UpdateEventRequest;
 use App\Http\Resources\EventResource;
 use App\Models\Event;
+use App\Models\VerificationRecord;
 use App\Services\ImageUploadService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -129,19 +130,39 @@ class EventController extends Controller
         }
         unset($data['image']);
 
+        $user = $request->user();
+        $isAdmin = $user->isAdmin();
+
         $event = Event::create([
             ...$data,
-            'contributor_id' => $request->user()->id,
+            'contributor_id' => $user->id,
             'slug' => $this->generateUniqueSlug($data['title']),
             'image_path' => $imagePath,
-            'verification_status' => Event::STATUS_PENDING,
+            'verification_status' => $isAdmin ? Event::STATUS_APPROVED : Event::STATUS_PENDING,
+            'accessibility_verification_status' => 'unverified',
+            'verified_by' => $isAdmin ? $user->id : null,
+            'verified_at' => $isAdmin ? now() : null,
         ]);
+
+        if ($isAdmin) {
+            VerificationRecord::create([
+                'verifiable_type' => Event::class,
+                'verifiable_id' => $event->id,
+                'admin_id' => $user->id,
+                'action' => 'published_directly',
+                'previous_status' => null,
+                'new_status' => Event::STATUS_APPROVED,
+                'notes' => 'Event published directly by administrator.',
+            ]);
+        }
 
         $event->load(['category', 'place', 'contributor']);
 
         return $this->successResponse(
             new EventResource($event),
-            'Event submitted successfully and is pending verification.',
+            $isAdmin
+                ? 'Event published directly and is now live on LOCORA.'
+                : 'Event submitted successfully and is pending Administrator verification.',
             201
         );
     }

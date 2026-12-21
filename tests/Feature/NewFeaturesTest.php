@@ -368,24 +368,10 @@ class NewFeaturesTest extends TestCase
             ->assertJsonPath('data.segments.0.steps.0.instruction', 'Turn left onto NH 66');
     }
 
-    public function test_reverse_geocode_resolves_kannur_district_accurately(): void
+    public function test_reverse_geocode_endpoint_removed(): void
     {
-        Http::fake([
-            'https://nominatim.openstreetmap.org/reverse*' => Http::response([
-                'display_name' => 'Payyambalam, Kannur, Kerala, 670001, India',
-                'address' => [
-                    'suburb' => 'Payyambalam',
-                    'state_district' => 'Kannur District',
-                    'state' => 'Kerala',
-                ],
-            ], 200),
-        ]);
-
         $this->getJson('/api/location/reverse-geocode?lat=11.8745&lng=75.3704')
-            ->assertOk()
-            ->assertJsonPath('data.district', 'Kannur')
-            ->assertJsonPath('data.locality', 'Payyambalam')
-            ->assertJsonPath('data.source', 'openstreetmap_nominatim');
+            ->assertNotFound();
     }
 
     public function test_event_photo_contribution_and_admin_association_update(): void

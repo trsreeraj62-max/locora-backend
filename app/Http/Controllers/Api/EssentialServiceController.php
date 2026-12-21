@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Category;
 use App\Models\Place;
 use App\Services\GeoSearchService;
+use App\Services\OpeningHoursService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -171,8 +172,10 @@ class EssentialServiceController extends Controller
         'https://lz4.overpass-api.de/api/interpreter',
     ];
 
-    public function __construct(private GeoSearchService $geoService)
-    {
+    public function __construct(
+        private GeoSearchService $geoService,
+        private OpeningHoursService $hoursService
+    ) {
     }
 
     public function index(Request $request): JsonResponse
@@ -183,48 +186,84 @@ class EssentialServiceController extends Controller
             'district' => ['nullable', 'string', 'max:80'],
             'locality' => ['nullable', 'string', 'max:120'],
             'category' => ['required', 'string', Rule::in(array_keys(self::CATEGORY_CONFIG))],
-            'radius' => ['nullable', 'integer', 'min:500', 'max:50000'],
+            'radius' => ['nullable', 'integer', 'min:500', 'max:500000'],
+            'scope' => ['nullable', 'string', Rule::in(['radius', 'district', 'kerala'])],
+            'open_now' => ['nullable', 'boolean'],
+            'wheelchair' => ['nullable', 'boolean'],
+            'partially_accessible' => ['nullable', 'boolean'],
+            'ramp' => ['nullable', 'boolean'],
+            'lift' => ['nullable', 'boolean'],
+            'accessible_toilet' => ['nullable', 'boolean'],
+            'accessible_parking' => ['nullable', 'boolean'],
+            'free_parking' => ['nullable', 'boolean'],
         ]);
 
         $category = $validated['category'];
         $cfg = self::CATEGORY_CONFIG[$category];
+        $scope = $validated['scope'] ?? 'radius';
         $district = ! empty($validated['district']) ? LocationController::normalizeDistrict($validated['district']) : null;
-        if ($district && in_array(strtolower($district), ['kerala', 'all'], true)) {
+        if ($district && in_array(strtolower($district), ['kerala', 'all', 'all kerala'], true)) {
             $district = null;
         }
-        $locality = ! empty($validated['locality']) ? trim($validated['locality']) : null;
+        if ($scope === 'kerala') {
+            $district = null;
+        }
+        $locality = ! empty($validated['locality']) && $scope !== 'kerala' ? trim($validated['locality']) : null;
         $radiusMeters = (int) ($validated['radius'] ?? 10000);
+        $filterOpenNow = $request->boolean('open_now');
+        $filterWheelchair = $request->boolean('wheelchair');
+        $filterPartial = $request->boolean('partially_accessible');
+        $filterRamp = $request->boolean('ramp');
+        $filterLift = $request->boolean('lift');
+        $filterToilet = $request->boolean('accessible_toilet');
+        $filterAccParking = $request->boolean('accessible_parking');
+        $filterFreeParking = $request->boolean('free_parking');
 
         $hasCoords = isset($validated['lat'], $validated['lng']);
         $lat = $hasCoords ? (float) $validated['lat'] : null;
         $lng = $hasCoords ? (float) $validated['lng'] : null;
 
-        // If no GPS coords provided, use the selected district's center only for proximity queries
+        // If no GPS coords provided, use the selected district's center for proximity sorting/OSM queries
         if (! $hasCoords && $district && isset(LocationController::DISTRICT_CENTERS[$district])) {
             [$lat, $lng] = LocationController::DISTRICT_CENTERS[$district];
         }
 
-        // 1. Pull real LOCORA DB records matching this category + district/locality/radius
-        $dbServices = $this->fetchFromDatabase($category, $cfg, $district, $locality, $lat, $lng, $hasCoords ? $radiusMeters : null);
+        // Only apply radial distance filter when scope === 'radius'
+        $effectiveRadiusMeters = $scope === 'radius' ? $radiusMeters : null;
 
-        // 2. Pull external live OpenStreetMap listings (cached 15 min)
+        // 1. Pull real LOCORA DB records matching this category + district/locality/radius
+        $dbServices = $this->fetchFromDatabase(
+            $category,
+            $cfg,
+            $district,
+            $locality,
+            $lat,
+            $lng,
+            $hasCoords ? $effectiveRadiusMeters : ($district && $scope === 'radius' ? $effectiveRadiusMeters : null),
+            $scope
+        );
+
+        // 2. Pull external live OpenStreetMap listings (cached 15 min) when scoped to a radius or district center
         $externalServices = [];
         $externalProvider = null;
         $externalWarning = null;
+        $osmRadius = $scope === 'district' ? 35000 : min(50000, $radiusMeters);
 
-        if ($lat !== null && $lng !== null) {
-            $cacheKey = sprintf('kerala_svc:%s:%s:%s:%0.3f:%0.3f:%d', $category, $district ?? 'all', $locality ?? 'all', $lat, $lng, $radiusMeters);
+        if ($scope === 'kerala') {
+            $externalProvider = 'database_only';
+        } elseif ($lat !== null && $lng !== null) {
+            $cacheKey = sprintf('kerala_svc:%s:%s:%s:%s:%0.3f:%0.3f:%d', $scope, $category, $district ?? 'all', $locality ?? 'all', $lat, $lng, $osmRadius);
             $cached = Cache::get($cacheKey);
             if (is_array($cached)) {
                 $externalServices = $cached['services'] ?? [];
                 $externalProvider = $cached['provider'] ?? null;
             } else {
-                $overpass = $this->fetchFromOverpass($category, $cfg, $lat, $lng, $radiusMeters);
+                $overpass = $this->fetchFromOverpass($category, $cfg, $lat, $lng, $osmRadius);
                 if ($overpass !== null) {
                     $externalServices = $overpass;
                     $externalProvider = 'openstreetmap_overpass';
                 } else {
-                    $nominatim = $this->fetchFromNominatim($category, $cfg, $lat, $lng, $radiusMeters, $district, $locality);
+                    $nominatim = $this->fetchFromNominatim($category, $cfg, $lat, $lng, $osmRadius, $district, $locality);
                     if ($nominatim !== null) {
                         $externalServices = $nominatim;
                         $externalProvider = 'openstreetmap_nominatim';
@@ -240,20 +279,58 @@ class EssentialServiceController extends Controller
                 }
             }
         } elseif (! $district) {
-            // Kerala-wide browsing with no GPS: return DB listings immediately without overloading external APIs
             $externalProvider = 'database_only';
         }
 
         // Merge and deduplicate (prefer verified LOCORA listings over duplicate external entries)
         $merged = $this->deduplicateAndSort($dbServices, $externalServices, $lat, $lng);
 
+        // Enforce strict facility & accessibility filters when requested (missing info is NEVER treated as true).
+        $anyFilter = $filterOpenNow || $filterWheelchair || $filterPartial || $filterRamp || $filterLift || $filterToilet || $filterAccParking || $filterFreeParking;
+        if ($anyFilter) {
+            $merged = array_values(array_filter($merged, function (array $item) use ($filterOpenNow, $filterWheelchair, $filterPartial, $filterRamp, $filterLift, $filterToilet, $filterAccParking, $filterFreeParking) {
+                $ad = $item['accessibility_details'] ?? [];
+                if ($filterOpenNow && (($item['open_status']['is_open'] ?? null) !== true)) {
+                    return false;
+                }
+                if ($filterWheelchair && (($item['wheelchair_accessible'] ?? null) !== true) && (($ad['level'] ?? '') !== 'yes')) {
+                    return false;
+                }
+                if ($filterPartial && (($ad['level'] ?? '') !== 'partial')) {
+                    return false;
+                }
+                if ($filterRamp && (($ad['ramp'] ?? '') !== 'yes')) {
+                    return false;
+                }
+                if ($filterLift && (($ad['lift'] ?? '') !== 'yes')) {
+                    return false;
+                }
+                if ($filterToilet && (($ad['accessible_toilet'] ?? '') !== 'yes')) {
+                    return false;
+                }
+                if ($filterAccParking && (($ad['accessible_parking'] ?? '') !== 'yes')) {
+                    return false;
+                }
+                if ($filterFreeParking && (($item['free_parking'] ?? null) !== true)) {
+                    return false;
+                }
+                return true;
+            }));
+        }
+
         $payload = [
             'category' => $category,
             'category_label' => $cfg['label'],
             'district' => $district,
             'locality' => $locality,
+            'scope' => $scope,
             'origin' => $lat !== null && $lng !== null ? ['lat' => $lat, 'lng' => $lng] : null,
-            'radius_meters' => $radiusMeters,
+            'radius_meters' => $scope === 'radius' ? $radiusMeters : null,
+            'filters_applied' => [
+                'open_now' => $filterOpenNow,
+                'wheelchair' => $filterWheelchair,
+                'free_parking' => $filterFreeParking,
+            ],
             'source' => $externalProvider ?? ($dbServices ? 'locora_database' : 'none'),
             'external_warning' => $externalWarning,
             'attribution' => 'Community-verified LOCORA listings are clearly marked. External results are © OpenStreetMap contributors and not community-verified.',
@@ -273,7 +350,8 @@ class EssentialServiceController extends Controller
         ?string $locality,
         ?float $lat,
         ?float $lng,
-        ?int $radiusMeters
+        ?int $radiusMeters,
+        string $scope = 'radius'
     ): array {
         $catIds = Category::whereIn('slug', $cfg['db_slugs'])->pluck('id');
         if ($catIds->isEmpty()) {
@@ -297,21 +375,27 @@ class EssentialServiceController extends Controller
             $query->where(function ($q) use ($locality, $locNorm) {
                 $q->where('locality', 'like', "%{$locality}%")
                     ->orWhere('locality', 'like', "%{$locNorm}%")
-                    ->orWhere('area', 'like', "%{$locNorm}%");
+                    ->orWhere('area', 'like', "%{$locNorm}%")
+                    ->orWhere('address', 'like', "%{$locNorm}%");
             });
         }
 
-        if ($lat !== null && $lng !== null && $radiusMeters !== null && ! $district) {
+        if ($lat !== null && $lng !== null && $radiusMeters !== null && $scope === 'radius') {
             $this->geoService->applyNearbyFilter($query, $lat, $lng, $radiusMeters / 1000);
         }
 
-        $places = $query->limit(60)->get();
+        $places = $query->limit(250)->get();
         $out = [];
         foreach ($places as $p) {
             $isExternal = $p->data_source === 'external_osm' || ! empty($p->external_source);
             $distance = ($lat !== null && $lng !== null && $p->latitude && $p->longitude)
                 ? $this->geoService->distanceKm($lat, $lng, (float) $p->latitude, (float) $p->longitude)
                 : null;
+
+            $openStatus = $this->hoursService->computeStatus($p->hours_status, $p->weekly_hours);
+            $facilities = is_array($p->facilities) ? $p->facilities : [];
+            $wheelchair = $this->evaluateWheelchair($facilities, $p->accessibility);
+            $freeParking = $this->evaluateFreeParking($facilities, $p->parking_info);
 
             $out[] = [
                 'id' => 'db-' . $p->id,
@@ -327,8 +411,29 @@ class EssentialServiceController extends Controller
                 'distance_km' => $distance,
                 'address' => $p->address,
                 'opening_hours' => $p->opening_hours,
+                'hours_status' => $p->hours_status ?? 'unknown',
+                'open_status' => $openStatus,
+                'accessibility' => $p->accessibility,
+                'accessibility_details' => [
+                    'level' => $p->accessibility_level ?? 'not_sure',
+                    'ramp' => $p->wheelchair_ramp ?? 'not_sure',
+                    'lift' => $p->wheelchair_lift ?? 'not_sure',
+                    'accessible_toilet' => $p->accessible_toilet ?? 'not_sure',
+                    'accessible_parking' => $p->accessible_parking ?? 'not_sure',
+                    'step_free_entrance' => $p->step_free_entrance ?? 'not_sure',
+                    'accessible_seating' => $p->accessible_seating ?? 'not_sure',
+                    'notes' => $p->accessibility_notes,
+                    'verification_status' => $p->accessibility_verification_status ?? 'unverified',
+                    'verification_notes' => $p->accessibility_verification_notes,
+                ],
+                'wheelchair_accessible' => ($p->accessibility_level === 'yes') ? true : $wheelchair,
+                'parking_info' => $p->parking_info,
+                'free_parking' => $freeParking,
+                'facilities' => $facilities,
                 'phone' => $p->contact_phone,
                 'website' => $p->website,
+                'verification_status' => $p->verification_status,
+                'verification_label' => $p->verification_label,
                 'source' => $isExternal ? 'openstreetmap' : 'locora_verified',
                 'source_label' => $isExternal ? 'External Data (OpenStreetMap)' : 'LOCORA Verified Listing',
                 'is_verified_community_listing' => ! $isExternal && $p->verification_status === Place::STATUS_APPROVED,
@@ -336,6 +441,82 @@ class EssentialServiceController extends Controller
         }
 
         return $out;
+    }
+
+    private function evaluateWheelchair(array $facilities, ?string $accessibility): ?bool
+    {
+        $negPattern = '/\b(no|not|without|non[- ]?|unavailable|none)\b[\w\s]{0,20}\bwheelchair\b|\bwheelchair\b[\w\s]{0,20}\b(not available|unavailable|no|none|inaccessible)\b/i';
+        $hasPositive = false;
+        $hasNegative = false;
+
+        foreach ($facilities as $item) {
+            $txt = trim((string) $item);
+            if ($txt === '' || ! preg_match('/\bwheelchair\b/i', $txt)) {
+                continue;
+            }
+            if (preg_match($negPattern, $txt)) {
+                $hasNegative = true;
+            } else {
+                $hasPositive = true;
+            }
+        }
+
+        $acc = trim((string) ($accessibility ?? ''));
+        if ($acc !== '' && preg_match('/\bwheelchair\b/i', $acc)) {
+            if (preg_match($negPattern, $acc)) {
+                $hasNegative = true;
+            } else {
+                $hasPositive = true;
+            }
+        }
+
+        if ($hasPositive && ! $hasNegative) {
+            return true;
+        }
+        if ($hasNegative) {
+            return false;
+        }
+
+        return null;
+    }
+
+    private function evaluateFreeParking(array $facilities, ?string $parkingInfo): ?bool
+    {
+        $posPattern = '/\bfree\s+(car|bike|two[- ]?wheeler|vehicle|public|private|on[- ]?site)?\s*parking\b|\bparking\s*[:\-–]?\s*free\b/i';
+        $negPattern = '/\b(no|not|without)\b[\w\s]{0,16}\bfree\s+parking\b|\bpaid\s+parking\s+only\b/i';
+
+        $hasPositive = false;
+        $hasNegative = false;
+
+        foreach ($facilities as $item) {
+            $txt = trim((string) $item);
+            if ($txt === '') {
+                continue;
+            }
+            if (preg_match($negPattern, $txt)) {
+                $hasNegative = true;
+            } elseif (preg_match($posPattern, $txt)) {
+                $hasPositive = true;
+            }
+        }
+
+        $info = trim((string) ($parkingInfo ?? ''));
+        if ($info !== '') {
+            if (preg_match($negPattern, $info)) {
+                $hasNegative = true;
+            } elseif (preg_match($posPattern, $info)) {
+                $hasPositive = true;
+            }
+        }
+
+        if ($hasPositive && ! $hasNegative) {
+            return true;
+        }
+        if ($hasNegative) {
+            return false;
+        }
+
+        return null;
     }
 
     private function fetchFromOverpass(string $category, array $cfg, float $lat, float $lng, int $radiusMeters): ?array
@@ -386,6 +567,17 @@ class EssentialServiceController extends Controller
                         $tags['addr:postcode'] ?? null,
                     ]);
 
+                    $wheelchairTag = strtolower(trim((string) ($tags['wheelchair'] ?? '')));
+                    $wheelchairVal = $wheelchairTag === 'yes' ? true : ($wheelchairTag === 'no' ? false : null);
+                    $feeTag = strtolower(trim((string) ($tags['fee'] ?? ($tags['parking:fee'] ?? ''))));
+                    $freeParkingVal = ($category === 'parking' && $feeTag === 'no')
+                        ? true
+                        : (($category === 'parking' && $feeTag === 'yes') ? false : null);
+                    $rawHours = trim((string) ($tags['opening_hours'] ?? ''));
+                    $osmOpenStatus = $rawHours === '24/7'
+                        ? ['is_open' => true, 'status' => 'open', 'label' => 'Open 24/7 (OSM)', 'timezone' => 'Asia/Kolkata']
+                        : ['is_open' => null, 'status' => 'unknown', 'label' => 'Hours not verified', 'timezone' => 'Asia/Kolkata'];
+
                     $results[] = [
                         'id' => ($el['type'] ?? 'node') . '-' . ($el['id'] ?? ''),
                         'osm_id' => $el['id'] ?? null,
@@ -397,7 +589,10 @@ class EssentialServiceController extends Controller
                         'longitude' => (float) $elLng,
                         'distance_km' => $this->geoService->distanceKm($lat, $lng, (float) $elLat, (float) $elLng),
                         'address' => $addressParts ? implode(', ', $addressParts) : null,
-                        'opening_hours' => $tags['opening_hours'] ?? null,
+                        'opening_hours' => $rawHours !== '' ? $rawHours : null,
+                        'open_status' => $osmOpenStatus,
+                        'wheelchair_accessible' => $wheelchairVal,
+                        'free_parking' => $freeParkingVal,
                         'phone' => $tags['phone'] ?? ($tags['contact:phone'] ?? null),
                         'website' => $tags['website'] ?? ($tags['contact:website'] ?? null),
                         'brand' => $tags['brand'] ?? null,
@@ -500,6 +695,9 @@ class EssentialServiceController extends Controller
                     'distance_km' => $distKm,
                     'address' => $row['display_name'] ?? null,
                     'opening_hours' => null,
+                    'open_status' => ['is_open' => null, 'status' => 'unknown', 'label' => 'Hours not verified', 'timezone' => 'Asia/Kolkata'],
+                    'wheelchair_accessible' => null,
+                    'free_parking' => null,
                     'phone' => null,
                     'website' => null,
                     'source' => 'openstreetmap',

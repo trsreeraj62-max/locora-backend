@@ -13,6 +13,7 @@ use App\Models\Evidence;
 use App\Models\Location;
 use App\Models\Place;
 use App\Models\PlaceImage;
+use App\Models\VerificationRecord;
 use App\Services\GeoSearchService;
 use App\Services\ImageUploadService;
 use Illuminate\Http\JsonResponse;
@@ -118,6 +119,26 @@ class PlaceController extends Controller
             $query->where('listing_type', $listingType);
         }
 
+        // Structured accessibility filters (strict DB values only)
+        if ($request->boolean('wheelchair_accessible') || $request->query('accessibility_level') === 'yes') {
+            $query->where('accessibility_level', 'yes');
+        }
+        if ($request->boolean('partially_accessible') || $request->query('accessibility_level') === 'partial') {
+            $query->where('accessibility_level', 'partial');
+        }
+        if ($request->boolean('ramp_available')) {
+            $query->where('wheelchair_ramp', 'yes');
+        }
+        if ($request->boolean('lift_available')) {
+            $query->where('wheelchair_lift', 'yes');
+        }
+        if ($request->boolean('accessible_toilet')) {
+            $query->where('accessible_toilet', 'yes');
+        }
+        if ($request->boolean('accessible_parking')) {
+            $query->where('accessible_parking', 'yes');
+        }
+
         if ($request->boolean('featured')) {
             $query->where('is_featured', true);
         }
@@ -212,6 +233,26 @@ class PlaceController extends Controller
 
         if ($listingType = $request->query('listing_type')) {
             $query->where('listing_type', $listingType);
+        }
+
+        // Structured accessibility filters (strict DB values only)
+        if ($request->boolean('wheelchair_accessible') || $request->query('accessibility_level') === 'yes') {
+            $query->where('accessibility_level', 'yes');
+        }
+        if ($request->boolean('partially_accessible') || $request->query('accessibility_level') === 'partial') {
+            $query->where('accessibility_level', 'partial');
+        }
+        if ($request->boolean('ramp_available')) {
+            $query->where('wheelchair_ramp', 'yes');
+        }
+        if ($request->boolean('lift_available')) {
+            $query->where('wheelchair_lift', 'yes');
+        }
+        if ($request->boolean('accessible_toilet')) {
+            $query->where('accessible_toilet', 'yes');
+        }
+        if ($request->boolean('accessible_parking')) {
+            $query->where('accessible_parking', 'yes');
         }
 
         $lat = $request->query('lat');
@@ -321,26 +362,48 @@ class PlaceController extends Controller
             $data['local_body_type'] = $data['local_body_type'] ?? $loc->local_body_type;
         }
 
+        $user = $request->user();
+        $isAdmin = $user->isAdmin();
+
         $place = Place::create([
             ...$data,
             'state' => 'Kerala',
             'location_id' => $locationId,
-            'contributor_id' => $request->user()->id,
+            'contributor_id' => $user->id,
             'listing_type' => $data['listing_type'] ?? Place::TYPE_PLACE,
             'slug' => $slug,
-            'verification_status' => Place::STATUS_PENDING,
+            'verification_status' => $isAdmin ? Place::STATUS_APPROVED : Place::STATUS_PENDING,
+            'accessibility_verification_status' => 'unverified',
+            'data_source' => $isAdmin ? 'admin_verified' : 'contributor_submitted',
+            'verified_by' => $isAdmin ? $user->id : null,
+            'verified_at' => $isAdmin ? now() : null,
+            'last_checked_at' => $isAdmin ? now() : null,
         ]);
 
         foreach ($images as $index => $file) {
             $path = $this->imageService->store($file, 'places');
             PlaceImage::create([
                 'place_id' => $place->id,
-                'uploaded_by' => $request->user()->id,
+                'uploaded_by' => $user->id,
                 'path' => $path,
                 'is_primary' => $index === 0,
                 'sort_order' => $index,
-                'status' => PlaceImage::STATUS_APPROVED,
+                'status' => $isAdmin ? PlaceImage::STATUS_APPROVED : PlaceImage::STATUS_PENDING,
                 'source' => PlaceImage::SOURCE_SUBMISSION,
+                'reviewed_by' => $isAdmin ? $user->id : null,
+                'reviewed_at' => $isAdmin ? now() : null,
+            ]);
+        }
+
+        if ($isAdmin) {
+            VerificationRecord::create([
+                'verifiable_type' => Place::class,
+                'verifiable_id' => $place->id,
+                'admin_id' => $user->id,
+                'action' => 'published_directly',
+                'previous_status' => null,
+                'new_status' => Place::STATUS_APPROVED,
+                'notes' => 'Published directly by administrator.',
             ]);
         }
 
@@ -349,7 +412,9 @@ class PlaceController extends Controller
 
         return $this->successResponse(
             new PlaceResource($place),
-            'Place submitted successfully and is pending verification.',
+            $isAdmin
+                ? 'Place published directly and is now live on LOCORA.'
+                : 'Place submitted successfully and is pending Administrator verification.',
             201
         );
     }
@@ -427,6 +492,7 @@ class PlaceController extends Controller
         $nextOrder = (int) ($place->images()->max('sort_order') ?? -1) + 1;
         $created = [];
 
+        $isAdmin = $request->user()->isAdmin();
         foreach ($validated['images'] as $index => $file) {
             $path = $this->imageService->store($file, 'places');
             $created[] = PlaceImage::create([
@@ -436,8 +502,10 @@ class PlaceController extends Controller
                 'caption' => $validated['caption'] ?? null,
                 'is_primary' => ! $hasPrimary && $index === 0,
                 'sort_order' => $nextOrder + $index,
-                'status' => PlaceImage::STATUS_APPROVED,
+                'status' => $isAdmin ? PlaceImage::STATUS_APPROVED : PlaceImage::STATUS_PENDING,
                 'source' => PlaceImage::SOURCE_SUBMISSION,
+                'reviewed_by' => $isAdmin ? $request->user()->id : null,
+                'reviewed_at' => $isAdmin ? now() : null,
             ]);
         }
 

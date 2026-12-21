@@ -7,6 +7,7 @@ use App\Http\Resources\PlaceImageResource;
 use App\Models\Event;
 use App\Models\Place;
 use App\Models\PlaceImage;
+use App\Models\VerificationRecord;
 use App\Services\ImageUploadService;
 use App\Services\NotificationService;
 use Illuminate\Http\JsonResponse;
@@ -139,6 +140,18 @@ class GalleryController extends Controller
             'reviewed_at' => $isAdmin ? now() : null,
         ]);
 
+        if ($isAdmin) {
+            VerificationRecord::create([
+                'verifiable_type' => PlaceImage::class,
+                'verifiable_id' => $photo->id,
+                'admin_id' => $request->user()->id,
+                'action' => 'published_directly',
+                'previous_status' => null,
+                'new_status' => PlaceImage::STATUS_APPROVED,
+                'notes' => 'Gallery photograph published directly by administrator.',
+            ]);
+        }
+
         $photo->load(['place', 'event', 'uploader']);
 
         return $this->successResponse(
@@ -235,11 +248,22 @@ class GalleryController extends Controller
 
     public function approve(Request $request, PlaceImage $image): JsonResponse
     {
+        $prevStatus = $image->status;
         $image->update([
             'status' => PlaceImage::STATUS_APPROVED,
             'rejection_reason' => null,
             'reviewed_by' => $request->user()->id,
             'reviewed_at' => now(),
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => PlaceImage::class,
+            'verifiable_id' => $image->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'approved',
+            'previous_status' => $prevStatus,
+            'new_status' => PlaceImage::STATUS_APPROVED,
+            'notes' => 'Gallery photograph approved by administrator.',
         ]);
 
         if ($image->uploaded_by) {
@@ -266,11 +290,22 @@ class GalleryController extends Controller
             'reason' => ['required', 'string', 'max:1000'],
         ]);
 
+        $prevStatus = $image->status;
         $image->update([
             'status' => PlaceImage::STATUS_REJECTED,
             'rejection_reason' => $validated['reason'],
             'reviewed_by' => $request->user()->id,
             'reviewed_at' => now(),
+        ]);
+
+        VerificationRecord::create([
+            'verifiable_type' => PlaceImage::class,
+            'verifiable_id' => $image->id,
+            'admin_id' => $request->user()->id,
+            'action' => 'rejected',
+            'previous_status' => $prevStatus,
+            'new_status' => PlaceImage::STATUS_REJECTED,
+            'reason' => $validated['reason'],
         ]);
 
         if ($image->uploaded_by) {

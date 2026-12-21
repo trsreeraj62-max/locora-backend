@@ -12,9 +12,12 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 
 class AuthController extends Controller
 {
+    public const SESSION_HOURS = 72;
+
     public function register(RegisterRequest $request): JsonResponse
     {
         $roleSlug = $request->validated('role', Role::VISITOR);
@@ -44,12 +47,15 @@ class AuthController extends Controller
         ]);
 
         $tokenName = $request->validated('device_name') ?: 'locora-web';
-        $token = $user->createToken($tokenName)->plainTextToken;
+        $expiresAt = now()->addHours(self::SESSION_HOURS);
+        $token = $user->createToken($tokenName, ['*'], $expiresAt)->plainTextToken;
 
         return $this->successResponse([
             'user' => new UserResource($user),
             'token' => $token,
             'token_type' => 'Bearer',
+            'expires_at' => $expiresAt->toISOString(),
+            'session_duration_hours' => self::SESSION_HOURS,
         ], 'Registration successful.', 201);
     }
 
@@ -58,6 +64,11 @@ class AuthController extends Controller
         $user = User::with('role')->where('email', $request->validated('email'))->first();
 
         if (! $user || ! Hash::check($request->validated('password'), $user->password)) {
+            Log::warning('auth.login_failed', [
+                'email' => $request->validated('email'),
+                'ip' => $request->ip(),
+            ]);
+
             return $this->errorResponse('Invalid email or password.', 401);
         }
 
@@ -68,26 +79,53 @@ class AuthController extends Controller
             );
         }
 
+        // Remove any already-expired tokens for this user.
+        $cutoff = now()->subHours(self::SESSION_HOURS);
+        $user->tokens()
+            ->where(function ($q) use ($cutoff) {
+                $q->where(function ($sq) {
+                    $sq->whereNotNull('expires_at')->where('expires_at', '<=', now());
+                })->orWhere('created_at', '<=', $cutoff);
+            })
+            ->delete();
+
         $user->forceFill(['last_login_at' => now()])->save();
 
         $tokenName = $request->validated('device_name') ?: 'locora-web';
-        $token = $user->createToken($tokenName)->plainTextToken;
+        $expiresAt = now()->addHours(self::SESSION_HOURS);
+        $token = $user->createToken($tokenName, ['*'], $expiresAt)->plainTextToken;
+
+        Log::info('auth.login_succeeded', [
+            'user_id' => $user->id,
+            'role' => $user->role?->slug,
+            'ip' => $request->ip(),
+        ]);
 
         return $this->successResponse([
             'user' => new UserResource($user),
             'token' => $token,
             'token_type' => 'Bearer',
+            'expires_at' => $expiresAt->toISOString(),
+            'session_duration_hours' => self::SESSION_HOURS,
         ], 'Login successful.');
     }
 
     public function me(Request $request): JsonResponse
     {
         $user = $request->user()->load('role');
+        $currentToken = $user->currentAccessToken();
+        $expiresAt = $currentToken?->expires_at
+            ?? ($currentToken?->created_at?->copy()->addHours(self::SESSION_HOURS));
 
-        return $this->successResponse(
-            new UserResource($user),
-            'Authenticated user retrieved successfully.'
-        );
+        return response()->json([
+            'success' => true,
+            'message' => 'Authenticated user retrieved successfully.',
+            'data' => new UserResource($user),
+            'meta' => [
+                'expires_at' => $expiresAt?->toISOString(),
+                'session_duration_hours' => self::SESSION_HOURS,
+            ],
+        ]);
     }
 
     public function declaration(): JsonResponse
@@ -111,6 +149,12 @@ class AuthController extends Controller
             $user->currentAccessToken()?->delete();
             $message = 'Logged out successfully.';
         }
+
+        Log::info('auth.logout', [
+            'user_id' => $user->id,
+            'all_devices' => $request->boolean('all'),
+            'ip' => $request->ip(),
+        ]);
 
         return $this->successResponse(null, $message);
     }

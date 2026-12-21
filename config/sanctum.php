@@ -45,12 +45,12 @@ return [
     |--------------------------------------------------------------------------
     |
     | This value controls the number of minutes until an issued token will be
-    | considered expired. This will override any values set in the token's
-    | "expires_at" attribute, but first-party sessions are not affected.
+    | considered expired (72 hours = 3 days = 4320 minutes). Refreshing pages
+    | or making API requests never extends this expiry window.
     |
     */
 
-    'expiration' => null,
+    'expiration' => 60 * 24 * 3,
 
     /*
     |--------------------------------------------------------------------------

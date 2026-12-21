@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\CheckRole;
 use App\Http\Middleware\EnsureAccountActive;
+use App\Http\Middleware\SecurityHeaders;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -23,6 +24,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->append(SecurityHeaders::class);
         $middleware->alias([
             'role' => CheckRole::class,
             'active' => EnsureAccountActive::class,
@@ -41,6 +43,28 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $exceptions->render(function (AuthenticationException $e, Request $request) {
             if ($request->is('api/*')) {
+                $bearer = $request->bearerToken();
+                if ($bearer) {
+                    $tokenRecord = \Laravel\Sanctum\PersonalAccessToken::findToken($bearer);
+                    if ($tokenRecord) {
+                        $maxMinutes = (int) config('sanctum.expiration', 60 * 24 * 3);
+                        $isExpiredByCol = $tokenRecord->expires_at && $tokenRecord->expires_at->isPast();
+                        $isExpiredByAge = $maxMinutes > 0
+                            && $tokenRecord->created_at
+                            && $tokenRecord->created_at->lte(now()->subMinutes($maxMinutes));
+
+                        if ($isExpiredByCol || $isExpiredByAge) {
+                            $tokenRecord->delete();
+
+                            return response()->json([
+                                'success' => false,
+                                'code' => 'session_expired',
+                                'message' => 'Your session has expired. Please log in again.',
+                            ], 401);
+                        }
+                    }
+                }
+
                 return response()->json([
                     'success' => false,
                     'message' => 'Unauthenticated. Please log in with a valid Bearer token.',

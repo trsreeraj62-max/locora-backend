@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Event;
 
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreEventRequest extends FormRequest
 {
@@ -29,6 +30,14 @@ class StoreEventRequest extends FormRequest
             'entry_fee' => ['nullable', 'numeric', 'min:0', 'max:100000'],
             'contact_phone' => ['nullable', 'string', 'max:30'],
             'image' => ['nullable', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'accessibility_level' => ['nullable', 'string', Rule::in(['yes', 'partial', 'no', 'not_sure'])],
+            'wheelchair_ramp' => ['nullable', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'wheelchair_lift' => ['nullable', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_toilet' => ['nullable', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_parking' => ['nullable', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'step_free_entrance' => ['nullable', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessible_seating' => ['nullable', 'string', Rule::in(['yes', 'no', 'not_sure'])],
+            'accessibility_notes' => ['nullable', 'string', 'max:1000'],
         ];
     }
 }
